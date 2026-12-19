@@ -85,6 +85,14 @@ export default function App() {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [installPrompt, setInstallPrompt] = useState(null);
   const [duel, setDuel] = useState(null);
+  const [phoneMotion, setPhoneMotion] = useState({
+    tiltX: 0,
+    tiltY: 0,
+    bounceY: 0,
+    intensity: 0,
+    gyro: 0,
+    state: 'IDLE',
+  });
 
   useEffect(() => {
     const handler = (e) => {
@@ -276,6 +284,13 @@ export default function App() {
       alert(message);
     });
 
+    s.on('rooms:updated', () => {
+      fetch(`${SERVER_URL}/api/rooms`)
+        .then((r) => r.json())
+        .then((d) => setPublicRooms(d.rooms || []))
+        .catch(() => {});
+    });
+
     return () => s.disconnect();
   }, [soundEnabled, user?.id]);
 
@@ -418,30 +433,33 @@ export default function App() {
       flashTimer = setTimeout(() => setStepFlash(false), 320);
     };
 
-    const motionTracker = createMotionTracker(() => {
-      if (room.status === 'active' && !isSpectator) {
-        // Cap optimistic step lead at +2 ahead of server confirmation so stationary shaking never builds up
-        const confirmed = serverStepsRef.current;
-        if (localStepsRef.current - confirmed < 2) {
-          localStepsRef.current += 1;
-          setLocalSteps(localStepsRef.current);
-          triggerStepFlash();
-        }
+    const motionTracker = createMotionTracker(
+      () => {
+        if (room.status === 'active' && !isSpectator) {
+          // Cap optimistic step lead at +2 ahead of server confirmation
+          const confirmed = serverStepsRef.current;
+          if (localStepsRef.current - confirmed < 2) {
+            localStepsRef.current += 1;
+            setLocalSteps(localStepsRef.current);
+            triggerStepFlash();
+          }
 
-        const now = Date.now();
-        if (myPosRef.current && now - lastEmitAt >= 280) {
-          lastEmitAt = now;
-          socketRef.current?.emit('player:move', {
-            roomId: room.id,
-            userId: user.id,
-            lat: myPosRef.current[0],
-            lng: myPosRef.current[1],
-            accuracy: 20,
-            motion: motionTracker.getStats(),
-          });
+          const now = Date.now();
+          if (myPosRef.current && now - lastEmitAt >= 280) {
+            lastEmitAt = now;
+            socketRef.current?.emit('player:move', {
+              roomId: room.id,
+              userId: user.id,
+              lat: myPosRef.current[0],
+              lng: myPosRef.current[1],
+              accuracy: 20,
+              motion: motionTracker.getStats(),
+            });
+          }
         }
-      }
-    });
+      },
+      (live) => setPhoneMotion(live)
+    );
 
     let wakeLock = null;
     if ('wakeLock' in navigator) {
@@ -553,15 +571,16 @@ export default function App() {
 
   async function handleCreateRoom(e) {
     e.preventDefault();
-    if (!user) return alert('Önce giriş yapmalısın');
+    const activeUser = user || (await ensureUser());
+    if (!activeUser) return;
     const res = await fetch(`${SERVER_URL}/api/rooms`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...createForm, hostId: user.id }),
+      body: JSON.stringify({ ...createForm, hostId: activeUser.id }),
     });
     const data = await res.json();
     if (data.error) return alert(data.error);
-    socketRef.current.emit('room:join', { roomId: data.room.id, userId: user.id, asSpectator: false });
+    socketRef.current.emit('room:join', { roomId: data.room.id, userId: activeUser.id, asSpectator: false });
   }
 
   async function handleJoinRoom(id, asSpectator = false) {
@@ -892,15 +911,19 @@ export default function App() {
                   </div>
                 </div>
                 <div className="flex flex-col gap-1.5 shrink-0">
+                  {!(r.mode === 'vs' && r.status === 'active') && (
+                    <button
+                      onClick={() => handleJoinRoom(r.id, false)}
+                      className="px-4 py-2 rounded-xl font-bold text-xs bg-emerald-500 text-slate-950"
+                    >
+                      Katıl
+                    </button>
+                  )}
                   <button
-                    onClick={() => handleJoinRoom(r.id, r.status === 'active')}
-                    className={`px-4 py-2 rounded-xl font-bold text-xs ${
-                      r.status === 'active'
-                        ? 'bg-indigo-500/25 border border-indigo-400/50 text-indigo-200'
-                        : 'bg-emerald-500 text-slate-950'
-                    }`}
+                    onClick={() => handleJoinRoom(r.id, true)}
+                    className="px-4 py-1.5 rounded-xl font-bold text-[11px] bg-indigo-500/25 border border-indigo-400/50 text-indigo-200"
                   >
-                    {r.status === 'active' ? 'İzle' : 'Katıl'}
+                    İzle
                   </button>
                 </div>
               </div>
@@ -1172,10 +1195,20 @@ export default function App() {
       {/* Waiting Room Controls (Instant Start — No Countdown) */}
       {room?.status === 'waiting' && (
         <div className="absolute bottom-20 left-4 right-4 z-20 flex flex-col items-center gap-3">
-          <div className="bg-slate-900/90 backdrop-blur border border-slate-700 rounded-2xl px-4 py-2 text-xs text-slate-300">
-            Odadaki Oyuncular: <span className="font-bold text-white">{activeContenders.length}</span> • Hazır:{' '}
-            <span className="font-bold text-emerald-400">{activeContenders.filter((p) => p.ready).length}</span>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              navigator.clipboard?.writeText(room.id);
+              alert(`Oda Kodu Kopyalandı: ${room.id}`);
+            }}
+            className="bg-slate-900/95 backdrop-blur border border-emerald-500/40 rounded-2xl px-4 py-2 text-xs text-slate-300 flex items-center gap-2 shadow-lg"
+          >
+            <span>Oda ID: <strong className="text-emerald-400 tracking-wider">{room.id}</strong> (Kopyala)</span>
+            <span>•</span>
+            <span>Oyuncu: <strong className="text-white">{activeContenders.length}</strong></span>
+            <span>•</span>
+            <span>Hazır: <strong className="text-emerald-400">{activeContenders.filter((p) => p.ready).length}</strong></span>
+          </button>
           {!isSpectator && (
             <div className="flex justify-center gap-3">
               <button
@@ -1197,20 +1230,77 @@ export default function App() {
         </div>
       )}
 
-      {/* Bottom GPS & Sensor Status */}
-      <div className="absolute bottom-4 left-4 right-4 z-20 flex justify-between items-center gap-2 pointer-events-none flex-wrap">
-        <div
-          className={`px-3.5 py-2 rounded-full text-xs font-semibold backdrop-blur border ${
-            gpsStatus.ok
-              ? 'bg-emerald-950/85 border-emerald-500/40 text-emerald-300'
-              : 'bg-red-950/85 border-red-500/40 text-red-300'
-          }`}
-        >
-          {gpsStatus.text}
+      {/* Bottom GPS, Sensor Status & Live Phone Motion Visualizer */}
+      <div className="absolute bottom-3 left-3 right-3 z-20 flex justify-between items-end gap-2 pointer-events-none">
+        <div className="flex flex-col gap-1.5 items-start">
+          <div
+            className={`px-3.5 py-2 rounded-full text-xs font-semibold backdrop-blur border ${
+              gpsStatus.ok
+                ? 'bg-emerald-950/85 border-emerald-500/40 text-emerald-300'
+                : 'bg-red-950/85 border-red-500/40 text-red-300'
+            }`}
+          >
+            {gpsStatus.text}
+          </div>
+          {!sensorSupported && (
+            <div className="px-3 py-1.5 rounded-full text-[11px] font-semibold backdrop-blur border bg-amber-950/85 border-amber-500/40 text-amber-300">
+              İvmeölçer/Jiroskop algılanmadı (Sadece GPS)
+            </div>
+          )}
         </div>
-        {!sensorSupported && (
-          <div className="px-3 py-2 rounded-full text-xs font-semibold backdrop-blur border bg-amber-950/85 border-amber-500/40 text-amber-300">
-            İvmeölçer/Jiroskop algılanmadı (Sadece GPS)
+
+        {/* Live Animated Phone Motion Widget */}
+        {sensorSupported && !isSpectator && (
+          <div
+            className={`pointer-events-auto backdrop-blur-xl border rounded-2xl px-3 py-2 flex items-center gap-2.5 shadow-xl transition-colors ${
+              phoneMotion.state === 'VIOLENT'
+                ? 'bg-red-950/90 border-red-500/70 text-red-200'
+                : phoneMotion.state === 'STEADY_WALK'
+                ? 'bg-emerald-950/85 border-emerald-500/60 text-emerald-200'
+                : 'bg-slate-900/85 border-slate-700/80 text-slate-300'
+            }`}
+          >
+            <div className="w-9 h-11 flex items-center justify-center perspective-[200px]">
+              <div
+                className={`w-6 h-10 rounded-md border-2 flex flex-col items-center justify-between p-1 transition-transform duration-75 ${
+                  phoneMotion.state === 'VIOLENT'
+                    ? 'border-red-400 bg-red-500/30 shadow-[0_0_12px_rgba(248,113,113,0.8)]'
+                    : phoneMotion.state === 'STEADY_WALK'
+                    ? 'border-emerald-400 bg-emerald-500/25 shadow-[0_0_10px_rgba(52,211,153,0.6)]'
+                    : 'border-slate-400 bg-slate-800'
+                }`}
+                style={{
+                  transform: `rotateX(${phoneMotion.tiltX}deg) rotateY(${phoneMotion.tiltY}deg) translateY(${phoneMotion.bounceY}px)`,
+                }}
+              >
+                <span className="w-2.5 h-0.5 rounded-full bg-current opacity-60" />
+                <span className="w-1.5 h-1.5 rounded-full bg-current" />
+              </div>
+            </div>
+            <div className="min-w-[105px]">
+              <div className="text-[10px] font-black tracking-wide uppercase">
+                {phoneMotion.state === 'VIOLENT'
+                  ? 'ŞİDDETLİ HAREKET!'
+                  : phoneMotion.state === 'STEADY_WALK'
+                  ? 'SABİT YÜRÜYÜŞ ✓'
+                  : 'TELEFON SABİT'}
+              </div>
+              <div className="text-[9px] opacity-80">
+                {phoneMotion.state === 'VIOLENT' ? 'Sayım Durduruldu' : `Yoğunluk: %${phoneMotion.intensity}`}
+              </div>
+              <div className="h-1 w-full bg-slate-950/80 rounded-full overflow-hidden mt-1">
+                <div
+                  className={`h-full transition-all duration-75 ${
+                    phoneMotion.state === 'VIOLENT'
+                      ? 'bg-red-400'
+                      : phoneMotion.state === 'STEADY_WALK'
+                      ? 'bg-emerald-400'
+                      : 'bg-slate-400'
+                  }`}
+                  style={{ width: `${phoneMotion.intensity}%` }}
+                />
+              </div>
+            </div>
           </div>
         )}
       </div>

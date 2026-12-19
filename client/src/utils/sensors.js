@@ -1,4 +1,4 @@
-// Real-world Band-Pass Accelerometer + Gyroscope + GPS sensor fusion
+// Real-world Accelerometer + Gyroscope + Orientation live visualizer & step engine
 
 export function playAlarmSiren() {
   try {
@@ -40,6 +40,9 @@ export async function requestAllPermissions() {
     if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
       await DeviceMotionEvent.requestPermission();
     }
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      await DeviceOrientationEvent.requestPermission();
+    }
   } catch {}
 
   if ('geolocation' in navigator) {
@@ -62,10 +65,11 @@ export function sendOSNotification(title, body) {
 }
 
 /**
- * Strict Band-Pass Gravity-Compensated Step Detector.
- * Rejects hand shaking (gyro rotation, rapid oscillations >= 4/sec, high |dyn| > 11.5).
+ * Live Phone Motion + Steady-Walking Step Detector.
+ * - Counts steps when phone is held steady while walking.
+ * - Rejects steps whenever violent/shaking phone movement appears in the live UI.
  */
-export function createMotionTracker(onStepCallback) {
+export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
   let sensorAvailable = false;
   let gravityBaseline = 9.81;
   const dynWindow = [0, 0, 0];
@@ -83,6 +87,17 @@ export function createMotionTracker(onStepCallback) {
   let inStride = false;
   let wasAboveShakePeak = false;
   let packetSeq = 0;
+
+  let tiltX = 0; // front-back pitch (-35..35 deg clamped)
+  let tiltY = 0; // left-right roll (-35..35 deg clamped)
+  let lastUiUpdateAt = 0;
+
+  const onOrientation = (e) => {
+    if (e.beta == null && e.gamma == null) return;
+    sensorAvailable = true;
+    tiltX = Math.max(-35, Math.min(35, (e.beta || 0) - 45));
+    tiltY = Math.max(-35, Math.min(35, e.gamma || 0));
+  };
 
   const onMotion = (e) => {
     const acc = e.accelerationIncludingGravity || e.acceleration;
@@ -112,9 +127,9 @@ export function createMotionTracker(onStepCallback) {
     if (gyroSamples.length > 25) gyroSamples.shift();
 
     const gyroAvg = gyroSamples.reduce((a, b) => a + b, 0) / gyroSamples.length;
-    const highDynCount = dynSamples.filter((v) => v > 11.5).length;
+    const highDynCount = dynSamples.filter((v) => v > 10.5).length;
 
-    if (smoothDyn > 2.0 && !wasAboveShakePeak) {
+    if (smoothDyn > 1.8 && !wasAboveShakePeak) {
       wasAboveShakePeak = true;
       peakTimestamps.push(now);
       while (peakTimestamps.length > 0 && now - peakTimestamps[0] > 1000) {
@@ -124,38 +139,60 @@ export function createMotionTracker(onStepCallback) {
       wasAboveShakePeak = false;
     }
 
-    isImpact = Math.abs(dyn) > 26;
+    isImpact = Math.abs(dyn) > 22;
     const freeFallSamples = accSamples.filter((v) => v < 5.5).length;
-    const reboundSamples = accSamples.filter((v) => v > 23).length;
+    const reboundSamples = accSamples.filter((v) => v > 21).length;
     isJumping = freeFallSamples >= 2 && reboundSamples >= 1;
 
-    // Hand shaking causes rapid oscillation (>= 4 peaks/sec), high linear force (> 11.5), or wrist rotation (> 95 deg/s)
+    // Violent phone movement / shaking in hand (high gyro rotation or sharp linear spikes or >=4 oscillations/s)
     const rapidShake = peakTimestamps.length >= 4;
-    const sustainedShake = highDynCount >= 3 || gyroAvg > 95 || gyroMag > 140;
+    const sustainedShake = highDynCount >= 3 || gyroAvg > 65 || gyroMag > 95;
 
     if (rapidShake || sustainedShake || isImpact || isJumping) {
       isShaking = true;
       pendingSteps = 0;
-      shakeCooldownUntil = now + 1800;
+      shakeCooldownUntil = now + 1500;
     } else if (now > shakeCooldownUntil) {
       isShaking = false;
     }
 
-    // Genuine walking stride (min 400ms apart, smooth wave 0.9 - 9.0 m/s^2)
-    if (now > shakeCooldownUntil && !isShaking && !isImpact && !isJumping) {
-      if (smoothDyn > 0.9 && smoothDyn < 9.0 && !inStride && now - lastStepAt >= 400) {
+    const violentNow = isShaking || now <= shakeCooldownUntil;
+
+    // Count steps ONLY when phone is steady (!violentNow) and walking cadence matches
+    if (!violentNow && !isImpact && !isJumping) {
+      if (smoothDyn > 0.75 && smoothDyn < 8.5 && !inStride && now - lastStepAt >= 380) {
         inStride = true;
         pendingSteps += 1;
         lastStepAt = now;
         if (onStepCallback) onStepCallback();
-      } else if (smoothDyn < -0.3) {
+      } else if (smoothDyn < -0.25) {
         inStride = false;
       }
-    } else if (smoothDyn < -0.3) {
+    } else if (smoothDyn < -0.25) {
       inStride = false;
+    }
+
+    // Emit live phone motion telemetry to UI at ~15fps
+    if (onLiveMotionCallback && now - lastUiUpdateAt >= 65) {
+      lastUiUpdateAt = now;
+      const intensity = Math.min(100, Math.round((Math.abs(smoothDyn) * 8) + (gyroMag * 0.45)));
+      const state = violentNow
+        ? 'VIOLENT'
+        : now - lastStepAt < 1400
+        ? 'STEADY_WALK'
+        : 'IDLE';
+      onLiveMotionCallback({
+        tiltX: tiltX || Math.max(-25, Math.min(25, (acc.y || 0) * 2)),
+        tiltY: tiltY || Math.max(-25, Math.min(25, (acc.x || 0) * 2)),
+        bounceY: Math.max(-10, Math.min(10, smoothDyn * 2.5)),
+        intensity,
+        gyro: Math.round(gyroMag),
+        state,
+      });
     }
   };
 
+  window.addEventListener('deviceorientation', onOrientation);
   window.addEventListener('devicemotion', onMotion);
 
   return {
@@ -193,6 +230,7 @@ export function createMotionTracker(onStepCallback) {
       return sensorAvailable;
     },
     destroy() {
+      window.removeEventListener('deviceorientation', onOrientation);
       window.removeEventListener('devicemotion', onMotion);
     },
   };

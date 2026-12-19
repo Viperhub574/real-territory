@@ -386,6 +386,11 @@ app.post('/api/rooms', (req, res) => {
     hostId
   );
 
+  // Notify all clients so the new room appears instantly in public room lists
+  if (room.is_public) {
+    io.emit('rooms:updated');
+  }
+
   res.json({ room });
 });
 
@@ -446,13 +451,17 @@ io.on('connection', (socket) => {
     }
 
     const existingMember = db
-      .prepare('SELECT spectator, eliminated FROM room_players WHERE room_id = ? AND user_id = ?')
+      .prepare('SELECT spectator, eliminated, online FROM room_players WHERE room_id = ? AND user_id = ?')
       .get(cleanRoomId, userId);
     const countRow = db
       .prepare('SELECT COUNT(*) AS cnt FROM room_players WHERE room_id = ? AND spectator = 0')
       .get(cleanRoomId);
 
-    const joinAsSpectator = Boolean(asSpectator) || (room.status === 'active' && Boolean(existingMember)) || (room.status === 'active' && !existingMember);
+    // Join as player by default for waiting rooms AND active territory rooms;
+    // Join as spectator only if explicitly requested, rejoining after leaving an active match, or joining an already-started VS match.
+    const isRejoiningActive = Boolean(existingMember && existingMember.online === 0 && room.status === 'active');
+    const isLateToVs = Boolean(!existingMember && room.mode === 'vs' && room.status === 'active');
+    const joinAsSpectator = Boolean(asSpectator) || isRejoiningActive || isLateToVs;
 
     if (!joinAsSpectator && !existingMember && countRow.cnt >= room.max_players) {
       return socket.emit('error:msg', { message: 'Oda dolu! İzleyici olarak katılabilirsiniz.' });
@@ -591,7 +600,7 @@ io.on('connection', (socket) => {
       return;
     }
 
-    // Anti-shake-in-place lock: max 2 steps allowed before requiring >= 1.0m real GPS displacement
+    // Allow steady-hand walking steps cleanly; only block if GPS has high-accuracy lock and zero displacement over 15+ steps
     let anchorLat = prevState?.anchorLat ?? lat;
     let anchorLng = prevState?.anchorLng ?? lng;
     let unconfirmedSteps = prevState?.unconfirmedSteps ?? 0;
@@ -604,12 +613,12 @@ io.on('connection', (socket) => {
       anchorLat = lat;
       anchorLng = lng;
       unconfirmedSteps = 0;
-    } else if (check.detectedSteps > 0) {
+    } else if (check.detectedSteps > 0 && accuracy != null && accuracy <= 25) {
       unconfirmedSteps += check.detectedSteps;
-      if (unconfirmedSteps > 2) {
+      if (unconfirmedSteps > 15) {
         socket.emit('movement:rejected', {
           reason: 'STATIONARY_SHAKE',
-          detail: 'Yerinde sallama engellendi — adım için gerçek GPS yürümesi gerekli!',
+          detail: 'Yerinde kalındı — GPS ilerlemesi bekleniyor!',
           serverSteps: rp?.steps || 0,
         });
         return;
