@@ -61,6 +61,9 @@ export default function App() {
   const [countdown, setCountdown] = useState(null);
   const [alarm, setAlarm] = useState(null);
   const [gpsStatus, setGpsStatus] = useState({ text: 'GPS Bekleniyor...', ok: true });
+  const [sensorSupported, setSensorSupported] = useState(true);
+  const [stepFlash, setStepFlash] = useState(false);
+  const [captureFlash, setCaptureFlash] = useState(false);
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [installPrompt, setInstallPrompt] = useState(null);
@@ -123,6 +126,10 @@ export default function App() {
 
     s.on('territory:captured', (cell) => {
       setTerritories((prev) => ({ ...prev, [cell.cell_id]: cell }));
+      if (cell.owner_id === user?.id) {
+        setCaptureFlash(true);
+        setTimeout(() => setCaptureFlash(false), 650);
+      }
     });
 
     s.on('player:position', ({ userId, username, color, lat, lng }) => {
@@ -234,7 +241,23 @@ export default function App() {
   useEffect(() => {
     if (screen !== 'game' || !room || !user) return;
     requestNotificationPermission();
-    const motionTracker = createMotionTracker();
+    let flashTimer = null;
+    const triggerStepFlash = () => {
+      setStepFlash(true);
+      if (flashTimer) clearTimeout(flashTimer);
+      flashTimer = setTimeout(() => setStepFlash(false), 320);
+    };
+    const motionTracker = createMotionTracker(() => {
+      if (room.status === 'active') triggerStepFlash();
+    });
+
+    // Keep screen/sensors active in foreground when supported (battery-friendly WakeLock)
+    let wakeLock = null;
+    if ('wakeLock' in navigator) {
+      navigator.wakeLock.request('screen').then((wl) => {
+        wakeLock = wl;
+      }).catch(() => {});
+    }
 
     if (!('geolocation' in navigator)) {
       setGpsStatus({ text: 'Cihazda GPS desteklenmiyor', ok: false });
@@ -268,11 +291,16 @@ export default function App() {
       { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
     );
 
+    const sensorCheckTimer = setTimeout(() => {
+      setSensorSupported(motionTracker.isSupported());
+    }, 2500);
+
     // 1.2s motion heartbeat so rhythmic walking steps count even if GPS holds position indoors
     const stepTimer = setInterval(() => {
       if (room.status !== 'active' || !myPosRef.current) return;
       const stats = motionTracker.getStats();
-      if (stats.detectedSteps > 0 || stats.isShaking || stats.isImpact) {
+      if (stats.sensorAvailable) setSensorSupported(true);
+      if (stats.detectedSteps > 0 || stats.isShaking || stats.isImpact || stats.isJumping) {
         socketRef.current?.emit('player:move', {
           roomId: room.id,
           userId: user.id,
@@ -287,6 +315,9 @@ export default function App() {
     return () => {
       navigator.geolocation.clearWatch(watchId);
       clearInterval(stepTimer);
+      clearTimeout(sensorCheckTimer);
+      if (flashTimer) clearTimeout(flashTimer);
+      if (wakeLock) wakeLock.release().catch(() => {});
       motionTracker.destroy();
     };
   }, [screen, room?.id, room?.status, user?.id]);
@@ -608,12 +639,33 @@ export default function App() {
       {/* Top HUD */}
       <div className="absolute top-3 left-3 right-3 z-10 flex flex-col gap-2 pointer-events-none">
         <div className="flex items-center justify-between gap-2 pointer-events-auto">
-          <div className="bg-slate-900/90 backdrop-blur border border-slate-700/80 rounded-2xl px-4 py-2 flex items-center gap-3">
-            <span className="w-3.5 h-3.5 rounded-full" style={{ backgroundColor: user?.color }} />
+          <div
+            className={`backdrop-blur border rounded-2xl px-4 py-2.5 flex items-center gap-3 transition-all duration-150 ${
+              stepFlash
+                ? 'bg-white/35 border-white ring-4 ring-white shadow-[0_0_30px_rgba(255,255,255,0.95)]'
+                : captureFlash
+                ? 'bg-emerald-500/30 border-emerald-300 ring-2 ring-emerald-400'
+                : 'bg-slate-900/90 border-slate-700/80'
+            }`}
+          >
+            <span className="w-3.5 h-3.5 rounded-full shrink-0" style={{ backgroundColor: user?.color }} />
             <div>
-              <div className="text-xs text-slate-400">Oda #{room?.id} • {room?.name} {room?.mode === 'vs' ? '• VS' : ''}</div>
-              <div className="text-sm font-bold text-white">
-                {myPlayer?.area_m2 || 0} m² • {myPlayer?.meters || 0}m • {myPlayer?.steps || 0} adım
+              <div className="text-[11px] text-slate-300">Oda #{room?.id} • {room?.name} {room?.mode === 'vs' ? '• VS' : ''}</div>
+              <div className="flex items-baseline gap-3">
+                <span className="text-2xl font-black text-white tracking-tight">
+                  {sensorSupported ? `${(myPlayer?.steps || 0).toLocaleString('tr-TR')} ADIM` : 'Sensör Yok'}
+                </span>
+                <span className="text-sm font-bold text-cyan-300">
+                  {myPlayer?.meters >= 1000
+                    ? `${(myPlayer.meters / 1000).toFixed(2)} KM`
+                    : `${myPlayer?.meters || 0} M`}
+                </span>
+                <span className="text-sm font-bold text-emerald-300">{myPlayer?.area_m2 || 0} M²</span>
+              </div>
+              <div className="text-[10px] text-emerald-400 font-semibold">
+                {sensorSupported
+                  ? `Bugün: ${(myPlayer?.user_today_steps || 0).toLocaleString('tr-TR')} • Toplam: ${(myPlayer?.user_total_steps || 0).toLocaleString('tr-TR')} adım`
+                  : 'Cihaz ivmeölçer/jiroskop desteklemiyor — tahmini adım üretilmiyor'}
               </div>
             </div>
           </div>
@@ -669,10 +721,16 @@ export default function App() {
               : idleSec >= 4
               ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
               : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
+            const isMe = p.id === user?.id;
+            const flashMe = isMe && stepFlash;
             return (
               <div
                 key={p.id}
-                className="bg-slate-900/90 backdrop-blur border border-slate-700/80 rounded-2xl p-3 flex flex-col justify-between aspect-square"
+                className={`backdrop-blur border rounded-2xl p-3 flex flex-col justify-between aspect-square transition-all duration-150 ${
+                  flashMe
+                    ? 'bg-white/40 border-white ring-4 ring-white shadow-[0_0_38px_rgba(255,255,255,0.95)] scale-[1.02]'
+                    : 'bg-slate-900/90 border-slate-700/80'
+                }`}
               >
                 <div className="flex items-center justify-between gap-1">
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -684,8 +742,10 @@ export default function App() {
                   </span>
                 </div>
                 <div className="text-center my-1">
-                  <div className="text-[10px] text-slate-400 uppercase font-semibold">Adım</div>
-                  <div className="text-3xl font-black text-white leading-none">{p.steps || 0}</div>
+                  <div className="text-[10px] text-slate-300 uppercase font-semibold">Adım</div>
+                  <div className="text-5xl font-black text-white leading-none tracking-tight">
+                    {isMe && !sensorSupported ? '—' : (p.steps || 0)}
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 gap-1 text-center">
                   <div className="bg-slate-950/70 rounded-lg p-1">
@@ -724,7 +784,7 @@ export default function App() {
       )}
 
       {/* Bottom GPS & Anti-Cheat Status */}
-      <div className="absolute bottom-4 left-4 right-4 z-10 flex justify-between items-center pointer-events-none">
+      <div className="absolute bottom-4 left-4 right-4 z-10 flex justify-between items-center gap-2 pointer-events-none">
         <div
           className={`px-3.5 py-2 rounded-full text-xs font-semibold backdrop-blur border ${
             gpsStatus.ok
@@ -734,6 +794,11 @@ export default function App() {
         >
           {gpsStatus.text}
         </div>
+        {!sensorSupported && (
+          <div className="px-3 py-2 rounded-full text-xs font-semibold backdrop-blur border bg-amber-950/85 border-amber-500/40 text-amber-300">
+            İvmeölçer/Jiroskop algılanmadı (Sadece GPS)
+          </div>
+        )}
       </div>
 
       {/* Countdown Overlay */}

@@ -13,6 +13,10 @@ db.exec(`
     username TEXT UNIQUE NOT NULL,
     color TEXT NOT NULL,
     total_area_m2 REAL DEFAULT 0,
+    total_steps INTEGER DEFAULT 0,
+    today_steps INTEGER DEFAULT 0,
+    today_date TEXT DEFAULT '',
+    total_meters REAL DEFAULT 0,
     created_at INTEGER NOT NULL
   );
 
@@ -65,5 +69,23 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
 `);
+
+// Safe migrations for existing databases
+const migrations = [
+  'ALTER TABLE users ADD COLUMN total_steps INTEGER DEFAULT 0',
+  'ALTER TABLE users ADD COLUMN today_steps INTEGER DEFAULT 0',
+  "ALTER TABLE users ADD COLUMN today_date TEXT DEFAULT ''",
+  'ALTER TABLE users ADD COLUMN total_meters REAL DEFAULT 0',
+  "ALTER TABLE rooms ADD COLUMN mode TEXT DEFAULT 'territory'",
+  'ALTER TABLE room_players ADD COLUMN eliminated INTEGER DEFAULT 0',
+  'ALTER TABLE room_players ADD COLUMN steps INTEGER DEFAULT 0',
+  'ALTER TABLE room_players ADD COLUMN meters REAL DEFAULT 0',
+  'ALTER TABLE room_players ADD COLUMN last_move_at INTEGER',
+];
+for (const sql of migrations) {
+  try {
+    db.exec(sql);
+  } catch {}
+}
 
 export default db;

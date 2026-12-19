@@ -48,12 +48,12 @@ export function validateMovement(prevState, nextPayload) {
     return { valid: false, reason: 'INVALID_COORDS' };
   }
 
-  if (accuracy != null && accuracy > 100) {
-    return { valid: false, reason: 'LOW_GPS_ACCURACY', detail: `Doğruluk yetersiz (${Math.round(accuracy)}m)` };
+  if (accuracy != null && accuracy > 65) {
+    return { valid: false, reason: 'LOW_GPS_ACCURACY', detail: `Konum doğruluğu düşük (${Math.round(accuracy)}m) — bekleniyor` };
   }
 
   if (!prevState || prevState.lat == null || prevState.lng == null) {
-    return { valid: true, distance: 0, speed: 0 };
+    return { valid: true, distance: 0, speed: 0, detectedSteps: 0, seq: motion?.seq };
   }
 
   const dtSec = Math.max(0.5, (timestamp - prevState.timestamp) / 1000);
@@ -65,18 +65,39 @@ export function validateMovement(prevState, nextPayload) {
     return {
       valid: false,
       reason: 'SPEED_VIOLATION',
-      detail: `Hız limiti aşıldı (${speed.toFixed(1)} m/s) - Işınlanma/araç tespit edildi`,
+      detail: `Hız limiti aşıldı (${speed.toFixed(1)} m/s) — GPS sıçraması/araç reddedildi`,
     };
   }
 
-  // Must either displace in real world (> 0.3m) OR register genuine rhythmic walking steps (not shaking/impact)
-  const detectedSteps = motion?.detectedSteps || 0;
-  if (motion?.isShaking || motion?.isImpact) {
-    return { valid: false, reason: 'SHAKE_OR_IMPACT', detail: 'Sallama veya yere vurma tespit edildi — geçersiz!' };
+  // Reject duplicate/replayed motion packets
+  if (motion?.seq != null && prevState?.lastSeq != null && motion.seq <= prevState.lastSeq) {
+    return { valid: false, reason: 'DUPLICATE_PACKET', detail: 'Tekrarlanan sensör paketi reddedildi' };
   }
+
+  // Reject shaking, up-down pumping, table impact, sitting flicks, and jumping
+  const detectedSteps = motion?.sensorAvailable ? (motion?.detectedSteps || 0) : 0;
+  if (motion?.isShaking || motion?.isImpact) {
+    return { valid: false, reason: 'SHAKE_OR_IMPACT', detail: 'Telefon sallama/sarsma tespit edildi — adım sayılmadı!' };
+  }
+  if (motion?.isJumping) {
+    return { valid: false, reason: 'JUMP_DETECTED', detail: 'Zıplama tespit edildi — adım sayılmadı!' };
+  }
+
+  // Cross-check GPS displacement vs real sensor cadence
+  if (motion?.sensorAvailable && dist > 12 && detectedSteps === 0 && (motion?.stepVariance || 0) < 0.03) {
+    return { valid: false, reason: 'GPS_DRIFT_NO_MOTION', detail: 'GPS sıçraması adım sensörüyle doğrulanmadı' };
+  }
+
   if (dist < 0.3 && detectedSteps <= 0) {
     return { valid: false, reason: 'STATIONARY', detail: 'Sabit duruluyor' };
   }
 
-  return { valid: true, distance: Math.max(dist, detectedSteps * 0.7), speed, detectedSteps };
+  return {
+    valid: true,
+    distance: dist >= 0.3 ? dist : detectedSteps * 0.7,
+    speed,
+    detectedSteps,
+    sensorAvailable: Boolean(motion?.sensorAvailable),
+    seq: motion?.seq,
+  };
 }

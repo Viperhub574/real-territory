@@ -29,7 +29,8 @@ const PALETTE = ['#00F5D4', '#FF3366', '#FFD166', '#9B5DE5', '#3A86FF', '#FB5607
 function getRoomLeaderboard(roomId) {
   const rows = db
     .prepare(
-      `SELECT u.id, u.username, u.color, rp.online, rp.ready, rp.eliminated, rp.steps, rp.meters,
+      `SELECT u.id, u.username, u.color, u.total_steps, u.today_steps, u.total_meters,
+              rp.online, rp.ready, rp.eliminated, rp.steps, rp.meters,
               rp.last_lat, rp.last_lng, rp.last_move_at,
               COUNT(t.cell_id) AS cell_count,
               MAX(t.captured_at) AS last_capture
@@ -45,13 +46,16 @@ function getRoomLeaderboard(roomId) {
   const now = Date.now();
   return rows.map((r) => {
     const totalMeters = Math.round(r.meters || 0);
-    const totalSteps = Math.max(r.steps || 0, Math.floor((r.meters || 0) / 0.7));
+    const totalSteps = r.steps || 0;
     const idleSec = r.last_move_at ? Math.max(0, Math.floor((now - r.last_move_at) / 1000)) : 0;
     return {
       ...r,
       area_m2: r.cell_count * CELL_AREA_M2,
       meters: totalMeters,
       steps: totalSteps,
+      user_total_steps: r.total_steps || 0,
+      user_today_steps: r.today_steps || 0,
+      user_total_meters: Math.round(r.total_meters || 0),
       idle_sec: idleSec,
     };
   });
@@ -293,20 +297,33 @@ io.on('connection', (socket) => {
     const rp = db.prepare('SELECT eliminated FROM room_players WHERE room_id = ? AND user_id = ?').get(cleanRoomId, userId);
     if (rp?.eliminated) return;
 
-    moveStates.set(stateKey, { lat, lng, timestamp: now });
+    moveStates.set(stateKey, { lat, lng, timestamp: now, lastSeq: check.seq ?? prevState?.lastSeq });
     const distMeters = check.distance || 0;
+    // Never fabricate/estimate steps when device motion sensors are unavailable
+    const addedSteps = check.sensorAvailable ? (check.detectedSteps || 0) : 0;
+    const todayStr = new Date().toISOString().slice(0, 10);
+
     db.prepare(
       `UPDATE room_players
        SET last_lat = ?, last_lng = ?, last_seen = ?, last_move_at = ?,
            meters = COALESCE(meters, 0) + ?,
-           steps = CAST((COALESCE(meters, 0) + ?) / 0.7 AS INTEGER)
+           steps = COALESCE(steps, 0) + ?
        WHERE room_id = ? AND user_id = ?`
-    ).run(lat, lng, now, now, distMeters, distMeters, cleanRoomId, userId);
+    ).run(lat, lng, now, now, distMeters, addedSteps, cleanRoomId, userId);
+
+    db.prepare(
+      `UPDATE users
+       SET total_steps = COALESCE(total_steps, 0) + ?,
+           today_steps = CASE WHEN today_date = ? THEN COALESCE(today_steps, 0) + ? ELSE ? END,
+           today_date = ?,
+           total_meters = COALESCE(total_meters, 0) + ?
+       WHERE id = ?`
+    ).run(addedSteps, todayStr, addedSteps, addedSteps, todayStr, distMeters, userId);
 
     const user = db.prepare('SELECT id, username, color FROM users WHERE id = ?').get(userId);
     if (!user) return;
 
-    // Broadcast live position
+    // Broadcast live position and instant step/meter leaderboard update
     io.to(cleanRoomId).emit('player:position', {
       userId,
       username: user.username,
@@ -314,6 +331,7 @@ io.on('connection', (socket) => {
       lat,
       lng,
     });
+    io.to(cleanRoomId).emit('leaderboard:update', { players: getRoomLeaderboard(cleanRoomId) });
 
     // Territory capture logic
     const { cellId, latIdx, lngIdx } = toCell(lat, lng);
