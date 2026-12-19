@@ -266,7 +266,7 @@ export default function App() {
 
   async function handleAuth(nextScreen) {
     if (!usernameInput.trim()) return alert('Lütfen oyuncu adını gir');
-    await requestAllPermissions();
+    requestAllPermissions();
     const res = await fetch(`${SERVER_URL}/api/auth`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -613,6 +613,55 @@ export default function App() {
           </div>
         )}
       </div>
+
+      {/* VS Split-Screen Player Cards */}
+      {room?.mode === 'vs' && room?.status === 'active' && (
+        <div
+          className={`absolute inset-x-3 top-24 bottom-16 z-10 grid gap-2 pointer-events-none ${
+            players.length <= 1 ? 'grid-cols-1' : 'grid-cols-2'
+          }`}
+        >
+          {players.map((p) => {
+            const idleSec = p.last_move_at ? Math.max(0, Math.floor((Date.now() - p.last_move_at) / 1000)) : 0;
+            const statusText = p.eliminated ? 'ELENDİ' : idleSec >= 3 ? 'DURUYOR!' : 'YÜRÜYOR';
+            const statusColor = p.eliminated
+              ? 'bg-red-500/20 text-red-400 border-red-500/40'
+              : idleSec >= 3
+              ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+              : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
+            return (
+              <div
+                key={p.id}
+                className="bg-slate-900/85 backdrop-blur border border-slate-700/80 rounded-2xl p-3 flex flex-col justify-between"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="w-3.5 h-3.5 rounded-full" style={{ backgroundColor: p.color }} />
+                    <span className="font-bold text-sm truncate">{p.username}</span>
+                  </div>
+                  <span className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${statusColor}`}>
+                    {statusText}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1 text-center mt-2">
+                  <div className="bg-slate-950/70 rounded-xl p-1.5">
+                    <div className="text-[10px] text-slate-400">Adım</div>
+                    <div className="font-black text-sm text-white">{p.steps || 0}</div>
+                  </div>
+                  <div className="bg-slate-950/70 rounded-xl p-1.5">
+                    <div className="text-[10px] text-slate-400">Metre</div>
+                    <div className="font-black text-sm text-cyan-400">{p.meters || 0}m</div>
+                  </div>
+                  <div className="bg-slate-950/70 rounded-xl p-1.5">
+                    <div className="text-[10px] text-slate-400">Durma</div>
+                    <div className="font-black text-sm text-amber-400">{idleSec}sn</div>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Waiting / Start Controls */}
       {room?.status === 'waiting' && (
