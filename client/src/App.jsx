@@ -1280,7 +1280,7 @@ export default function App() {
             <div className="min-w-[105px]">
               <div className="text-[10px] font-black tracking-wide uppercase">
                 {phoneMotion.state === 'VIOLENT'
-                  ? 'ŞİDDETLİ HAREKET!'
+                  ? 'TELEFON OYNATILDI!'
                   : phoneMotion.state === 'STEADY_WALK'
                   ? 'SABİT YÜRÜYÜŞ ✓'
                   : 'TELEFON SABİT'}

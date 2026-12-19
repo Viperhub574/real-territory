@@ -600,7 +600,7 @@ io.on('connection', (socket) => {
       return;
     }
 
-    // Allow steady-hand walking steps cleanly; only block if GPS has high-accuracy lock and zero displacement over 15+ steps
+    // Lock stationary step farming if GPS confirms zero physical movement (> 4 steps without 1.0m move)
     let anchorLat = prevState?.anchorLat ?? lat;
     let anchorLng = prevState?.anchorLng ?? lng;
     let unconfirmedSteps = prevState?.unconfirmedSteps ?? 0;
@@ -613,12 +613,12 @@ io.on('connection', (socket) => {
       anchorLat = lat;
       anchorLng = lng;
       unconfirmedSteps = 0;
-    } else if (check.detectedSteps > 0 && accuracy != null && accuracy <= 25) {
+    } else if (check.detectedSteps > 0 && accuracy != null && accuracy <= 35) {
       unconfirmedSteps += check.detectedSteps;
-      if (unconfirmedSteps > 15) {
+      if (unconfirmedSteps > 4) {
         socket.emit('movement:rejected', {
           reason: 'STATIONARY_SHAKE',
-          detail: 'Yerinde kalındı — GPS ilerlemesi bekleniyor!',
+          detail: 'Yerinde kalındı — adım için GPS yer değişimi gerekli!',
           serverSteps: rp?.steps || 0,
         });
         return;

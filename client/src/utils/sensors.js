@@ -66,8 +66,8 @@ export function sendOSNotification(title, body) {
 
 /**
  * Live Phone Motion + Steady-Walking Step Detector.
- * - Counts steps when phone is held steady while walking.
- * - Rejects steps whenever violent/shaking phone movement appears in the live UI.
+ * - Counts steps ONLY when phone orientation & rotation stay genuinely steady while walking.
+ * - Rejects both violent shaking AND slow hand movement/tilting/rocking.
  */
 export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
   let sensorAvailable = false;
@@ -81,22 +81,43 @@ export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
   let isShaking = false;
   let isImpact = false;
   let isJumping = false;
-  let shakeCooldownUntil = 0;
+  let phoneMovedCooldownUntil = 0;
   let pendingSteps = 0;
   let lastStepAt = 0;
+  let consecutiveStrides = 0;
   let inStride = false;
   let wasAboveShakePeak = false;
   let packetSeq = 0;
 
-  let tiltX = 0; // front-back pitch (-35..35 deg clamped)
-  let tiltY = 0; // left-right roll (-35..35 deg clamped)
+  let tiltX = 0;
+  let tiltY = 0;
+  let baseTiltX = null;
+  let baseTiltY = null;
   let lastUiUpdateAt = 0;
 
   const onOrientation = (e) => {
     if (e.beta == null && e.gamma == null) return;
     sensorAvailable = true;
-    tiltX = Math.max(-35, Math.min(35, (e.beta || 0) - 45));
-    tiltY = Math.max(-35, Math.min(35, e.gamma || 0));
+    const rawX = e.beta || 0;
+    const rawY = e.gamma || 0;
+    tiltX = Math.max(-35, Math.min(35, rawX - 45));
+    tiltY = Math.max(-35, Math.min(35, rawY));
+
+    if (baseTiltX === null) {
+      baseTiltX = rawX;
+      baseTiltY = rawY;
+    } else {
+      const deltaTilt = Math.max(Math.abs(rawX - baseTiltX), Math.abs(rawY - baseTiltY));
+      baseTiltX = baseTiltX * 0.9 + rawX * 0.1;
+      baseTiltY = baseTiltY * 0.9 + rawY * 0.1;
+
+      // Even slow tilting/rocking of the phone in hand (> 6.5 deg shift) blocks step counting
+      if (deltaTilt > 6.5) {
+        pendingSteps = 0;
+        consecutiveStrides = 0;
+        phoneMovedCooldownUntil = Date.now() + 1400;
+      }
+    }
   };
 
   const onMotion = (e) => {
@@ -127,7 +148,7 @@ export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
     if (gyroSamples.length > 25) gyroSamples.shift();
 
     const gyroAvg = gyroSamples.reduce((a, b) => a + b, 0) / gyroSamples.length;
-    const highDynCount = dynSamples.filter((v) => v > 10.5).length;
+    const highDynCount = dynSamples.filter((v) => v > 9.5).length;
 
     if (smoothDyn > 1.8 && !wasAboveShakePeak) {
       wasAboveShakePeak = true;
@@ -144,27 +165,36 @@ export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
     const reboundSamples = accSamples.filter((v) => v > 21).length;
     isJumping = freeFallSamples >= 2 && reboundSamples >= 1;
 
-    // Violent phone movement / shaking in hand (high gyro rotation or sharp linear spikes or >=4 oscillations/s)
+    // Detect BOTH violent shaking AND slow hand rotation/movement (gyro > 32 deg/s)
     const rapidShake = peakTimestamps.length >= 4;
-    const sustainedShake = highDynCount >= 3 || gyroAvg > 65 || gyroMag > 95;
+    const slowOrFastPhoneMove = highDynCount >= 3 || gyroAvg > 25 || gyroMag > 34;
 
-    if (rapidShake || sustainedShake || isImpact || isJumping) {
+    if (rapidShake || slowOrFastPhoneMove || isImpact || isJumping) {
       isShaking = true;
       pendingSteps = 0;
-      shakeCooldownUntil = now + 1500;
-    } else if (now > shakeCooldownUntil) {
+      consecutiveStrides = 0;
+      phoneMovedCooldownUntil = now + 1500;
+    } else if (now > phoneMovedCooldownUntil) {
       isShaking = false;
     }
 
-    const violentNow = isShaking || now <= shakeCooldownUntil;
+    const phoneMovingNow = isShaking || now <= phoneMovedCooldownUntil;
 
-    // Count steps ONLY when phone is steady (!violentNow) and walking cadence matches
-    if (!violentNow && !isImpact && !isJumping) {
-      if (smoothDyn > 0.75 && smoothDyn < 8.5 && !inStride && now - lastStepAt >= 380) {
+    // Count steps ONLY when phone is genuinely steady (!phoneMovingNow) and walking rhythm continues (>= 2 consecutive strides)
+    if (!phoneMovingNow && !isImpact && !isJumping) {
+      if (smoothDyn > 0.85 && smoothDyn < 7.5 && !inStride && now - lastStepAt >= 400) {
         inStride = true;
-        pendingSteps += 1;
+        if (now - lastStepAt > 1200) {
+          consecutiveStrides = 1; // First isolated bounce: wait for a second rhythmic stride
+        } else {
+          consecutiveStrides += 1;
+        }
         lastStepAt = now;
-        if (onStepCallback) onStepCallback();
+
+        if (consecutiveStrides >= 2) {
+          pendingSteps += 1;
+          if (onStepCallback) onStepCallback();
+        }
       } else if (smoothDyn < -0.25) {
         inStride = false;
       }
@@ -175,10 +205,10 @@ export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
     // Emit live phone motion telemetry to UI at ~15fps
     if (onLiveMotionCallback && now - lastUiUpdateAt >= 65) {
       lastUiUpdateAt = now;
-      const intensity = Math.min(100, Math.round((Math.abs(smoothDyn) * 8) + (gyroMag * 0.45)));
-      const state = violentNow
+      const intensity = Math.min(100, Math.round((Math.abs(smoothDyn) * 8) + (gyroMag * 0.7)));
+      const state = phoneMovingNow
         ? 'VIOLENT'
-        : now - lastStepAt < 1400
+        : now - lastStepAt < 1400 && consecutiveStrides >= 2
         ? 'STEADY_WALK'
         : 'IDLE';
       onLiveMotionCallback({
@@ -213,13 +243,13 @@ export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
       const mean = accSamples.reduce((a, b) => a + b, 0) / accSamples.length;
       const variance = accSamples.reduce((a, b) => a + (b - mean) ** 2, 0) / accSamples.length;
       const gyroAvg = gyroSamples.reduce((a, b) => a + b, 0) / Math.max(1, gyroSamples.length);
-      const detectedSteps = Date.now() > shakeCooldownUntil ? pendingSteps : 0;
+      const detectedSteps = Date.now() > phoneMovedCooldownUntil ? pendingSteps : 0;
       pendingSteps = 0;
       return {
         sensorAvailable: true,
         stepVariance: variance,
         gyroAvg,
-        isShaking: isShaking || Date.now() <= shakeCooldownUntil,
+        isShaking: isShaking || Date.now() <= phoneMovedCooldownUntil,
         isImpact,
         isJumping,
         detectedSteps,
