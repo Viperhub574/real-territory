@@ -84,6 +84,7 @@ export default function App() {
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [installPrompt, setInstallPrompt] = useState(null);
+  const [duel, setDuel] = useState(null);
 
   useEffect(() => {
     const handler = (e) => {
@@ -148,6 +149,60 @@ export default function App() {
     s.on('game:started', () => {
       setRoom((prev) => (prev ? { ...prev, status: 'active' } : prev));
       setVsElapsedSec(0);
+    });
+
+    s.on('duel:started', (data) => {
+      setDuel({
+        duelId: data.duelId,
+        status: 'countdown',
+        countdown: data.countdown || 3,
+        remainingSec: 10,
+        attacker: data.attacker,
+        defender: data.defender,
+        leader: 'tie',
+        result: null,
+      });
+      if (soundEnabled) playAlarmSiren();
+    });
+
+    s.on('duel:countdown', ({ duelId, countdown }) => {
+      setDuel((prev) => {
+        if (!prev || prev.duelId !== duelId) return prev;
+        if (countdown === 'SAVAŞ BAŞLADI!') {
+          return { ...prev, status: 'racing', countdown, remainingSec: 10 };
+        }
+        return { ...prev, countdown };
+      });
+    });
+
+    s.on('duel:tick', ({ duelId, remainingSec, attackerMeters, defenderMeters, leader }) => {
+      setDuel((prev) => {
+        if (!prev || prev.duelId !== duelId) return prev;
+        return {
+          ...prev,
+          status: 'racing',
+          remainingSec,
+          leader,
+          attacker: { ...prev.attacker, meters: attackerMeters },
+          defender: { ...prev.defender, meters: defenderMeters },
+        };
+      });
+    });
+
+    s.on('duel:finished', (res) => {
+      setDuel((prev) => {
+        if (!prev || prev.duelId !== res.duelId) return prev;
+        return {
+          ...prev,
+          status: 'finished',
+          attacker: res.attacker,
+          defender: res.defender,
+          result: res,
+        };
+      });
+      setTimeout(() => {
+        setDuel((prev) => (prev?.duelId === res.duelId ? null : prev));
+      }, 4200);
     });
 
     s.on('polygon:captured', (poly) => {
@@ -1173,6 +1228,190 @@ export default function App() {
               </span>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* 1V1 TERRITORY DUEL OVERLAY */}
+      {duel && (
+        <div className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-2xl flex flex-col justify-between p-5 overflow-hidden">
+          {/* Dual Player Color Light Glows */}
+          <div
+            className="pointer-events-none absolute -left-24 top-1/4 w-72 h-72 rounded-full blur-3xl opacity-30"
+            style={{ backgroundColor: duel.attacker.color }}
+          />
+          <div
+            className="pointer-events-none absolute -right-24 bottom-1/4 w-72 h-72 rounded-full blur-3xl opacity-30"
+            style={{ backgroundColor: duel.defender.color }}
+          />
+
+          {/* Top Bar: Countdown / Timer & Leader */}
+          <div className="relative z-10 flex flex-col items-center gap-2 pt-2">
+            <div className="text-xs font-black tracking-widest uppercase text-slate-400">
+              1v1 TOPRAK SAVAŞI
+            </div>
+
+            {duel.status === 'countdown' && (
+              <div className="text-6xl font-black text-amber-400 animate-bounce drop-shadow-lg">
+                {duel.countdown}
+              </div>
+            )}
+
+            {duel.status === 'racing' && (
+              <>
+                <div
+                  className={`text-2xl font-black px-5 py-1.5 rounded-full border tabular-nums ${
+                    duel.remainingSec <= 3
+                      ? 'bg-red-500/25 border-red-400 text-red-300 animate-pulse scale-105'
+                      : 'bg-slate-900/90 border-slate-700 text-white'
+                  }`}
+                >
+                  Kalan süre: {String(duel.remainingSec).padStart(2, '0')} saniye
+                </div>
+                <div
+                  className={`text-xs font-black px-4 py-1 rounded-full ${
+                    duel.leader === 'attacker'
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                      : duel.leader === 'defender'
+                      ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/40'
+                      : 'bg-amber-500/20 text-amber-300 border border-amber-400/40'
+                  }`}
+                >
+                  {duel.leader === 'attacker'
+                    ? 'Saldıran önde!'
+                    : duel.leader === 'defender'
+                    ? 'Savunan önde!'
+                    : 'Berabere — Savunan avantajlı!'}
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Center Arena: Attacker (Left) vs Defender (Right) */}
+          {duel.status !== 'finished' ? (
+            <div className="relative z-10 grid grid-cols-1 sm:grid-cols-3 items-center gap-4 my-auto max-w-2xl w-full mx-auto">
+              {/* Attacker Card */}
+              <div
+                className="bg-slate-900/90 border-2 rounded-3xl p-4 flex flex-col items-center text-center gap-2 shadow-2xl"
+                style={{ borderColor: duel.attacker.color }}
+              >
+                <span className="text-[10px] font-black tracking-widest uppercase px-2.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                  SALDIRAN
+                </span>
+                <div
+                  className="w-16 h-16 rounded-full flex items-center justify-center text-2xl font-black text-slate-950 ring-4 ring-white/20 shadow-lg"
+                  style={{ backgroundColor: duel.attacker.color }}
+                >
+                  {duel.attacker.username?.[0]?.toUpperCase() || 'A'}
+                </div>
+                <div className="font-black text-lg text-white truncate max-w-full">
+                  {duel.attacker.username}
+                </div>
+                <div className="text-3xl font-black text-emerald-400 tabular-nums">
+                  {duel.attacker.meters} metre
+                </div>
+                <div className="w-full h-2.5 bg-slate-950 rounded-full overflow-hidden">
+                  <div
+                    className="h-full transition-all duration-300 rounded-full"
+                    style={{
+                      backgroundColor: duel.attacker.color,
+                      width: `${Math.min(100, (duel.attacker.meters / Math.max(25, duel.attacker.meters, duel.defender.meters)) * 100)}%`,
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Center VS */}
+              <div className="flex flex-col items-center justify-center py-1">
+                <div className="text-5xl sm:text-6xl font-black italic tracking-tighter bg-gradient-to-b from-amber-300 via-orange-400 to-rose-500 bg-clip-text text-transparent drop-shadow-2xl animate-pulse">
+                  VS
+                </div>
+                {duel.status === 'racing' && duel.countdown === 'SAVAŞ BAŞLADI!' && (
+                  <div className="text-[11px] font-black text-emerald-300 mt-1">YÜRÜ!</div>
+                )}
+              </div>
+
+              {/* Defender Card */}
+              <div
+                className="bg-slate-900/90 border-2 rounded-3xl p-4 flex flex-col items-center text-center gap-2 shadow-2xl"
+                style={{ borderColor: duel.defender.color }}
+              >
+                <span className="text-[10px] font-black tracking-widest uppercase px-2.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/40">
+                  SAVUNAN
+                </span>
+                <div
+                  className="w-16 h-16 rounded-full flex items-center justify-center text-2xl font-black text-slate-950 ring-4 ring-white/20 shadow-lg"
+                  style={{ backgroundColor: duel.defender.color }}
+                >
+                  {duel.defender.username?.[0]?.toUpperCase() || 'S'}
+                </div>
+                <div className="font-black text-lg text-white truncate max-w-full">
+                  {duel.defender.username}
+                </div>
+                <div className="text-3xl font-black text-emerald-400 tabular-nums">
+                  {duel.defender.meters} metre
+                </div>
+                <div className="w-full h-2.5 bg-slate-950 rounded-full overflow-hidden">
+                  <div
+                    className="h-full transition-all duration-300 rounded-full"
+                    style={{
+                      backgroundColor: duel.defender.color,
+                      width: `${Math.min(100, (duel.defender.meters / Math.max(25, duel.attacker.meters, duel.defender.meters)) * 100)}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          ) : (
+            /* Victory / Result Celebration Screen */
+            <div className="relative z-10 my-auto max-w-md w-full mx-auto bg-slate-900/95 border-2 border-amber-400/70 rounded-3xl p-6 text-center space-y-4 shadow-2xl">
+              {duel.result?.outcome === 'INVALID_GPS' ? (
+                <>
+                  <div className="text-2xl font-black text-amber-400">GPS DOĞRULAMASI YETERSİZ</div>
+                  <div className="text-sm text-slate-300">Savaş iptal edildi, haritaya dönülüyor...</div>
+                </>
+              ) : (
+                <>
+                  <div className="text-xs font-black tracking-widest uppercase text-amber-400">SAVAŞ SONUCU</div>
+                  <div className="text-4xl font-black text-white animate-bounce">
+                    KAZANAN: {duel.result?.winnerName?.toUpperCase()}!
+                  </div>
+                  <div className="space-y-1 text-base font-bold">
+                    <div className="text-slate-200">
+                      {duel.attacker.username}: <span className="text-emerald-400">{duel.attacker.meters} metre</span>
+                    </div>
+                    <div className="text-slate-200">
+                      {duel.defender.username}: <span className="text-cyan-400">{duel.defender.meters} metre</span>
+                    </div>
+                  </div>
+                  <div
+                    className={`py-2.5 px-4 rounded-2xl font-black text-sm ${
+                      duel.result?.outcome === 'CAPTURED'
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'bg-cyan-500 text-slate-950'
+                    }`}
+                  >
+                    {duel.result?.outcome === 'CAPTURED' ? 'TOPRAK ELE GEÇİRİLDİ!' : 'TOPRAK BAŞARIYLA KORUNDU!'}
+                  </div>
+                  <div className="text-xs text-slate-400">Ana haritaya dönülüyor...</div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Bottom Safe Walk Notice & Forfeit */}
+          <div className="relative z-10 flex items-center justify-between gap-3 max-w-2xl w-full mx-auto pb-2">
+            <span className="text-[11px] text-slate-400 font-semibold">
+              Güvenlik için koşmayın, normal yürüyüşle ilerleyin.
+            </span>
+            {duel.status !== 'finished' && (
+              <button
+                onClick={() => socketRef.current?.emit('duel:leave', { duelId: duel.duelId, userId: user?.id })}
+                className="px-3.5 py-2 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-300 text-xs font-bold"
+              >
+                Savaştan Çekil
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>

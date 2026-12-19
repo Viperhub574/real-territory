@@ -23,6 +23,200 @@ const io = new Server(server, {
 const userSockets = new Map();
 // In-memory last movement state: `${roomId}:${userId}` -> { lat, lng, timestamp }
 const moveStates = new Map();
+// In-memory 1v1 Territory Duels
+const activeDuels = new Map(); // duelId -> duel
+const cellLocks = new Map(); // `${roomId}:${cellId}` -> duelId
+const playerInDuel = new Map(); // `${roomId}:${userId}` -> duelId
+
+function emitToUser(userId, event, payload) {
+  const sids = userSockets.get(userId);
+  if (!sids) return;
+  for (const sid of sids) {
+    io.to(sid).emit(event, payload);
+  }
+}
+
+function finishDuel(duelId, reason = 'TIMEOUT', abandonerId = null) {
+  const duel = activeDuels.get(duelId);
+  if (!duel || duel.finished) return;
+  duel.finished = true;
+  if (duel.timer) clearInterval(duel.timer);
+  if (duel.countdownTimer) clearInterval(duel.countdownTimer);
+
+  const cellKey = `${duel.roomId}:${duel.cellId}`;
+  cellLocks.delete(cellKey);
+  playerInDuel.delete(`${duel.roomId}:${duel.attacker.id}`);
+  playerInDuel.delete(`${duel.roomId}:${duel.defender.id}`);
+  activeDuels.delete(duelId);
+
+  const now = Date.now();
+  const atkM = Number(duel.attacker.meters.toFixed(1));
+  const defM = Number(duel.defender.meters.toFixed(1));
+
+  let attackerWins = false;
+  let outcome = 'DEFENDED';
+
+  if (reason === 'INVALID_GPS') {
+    outcome = 'INVALID_GPS';
+  } else if (reason === 'ABANDONED' && abandonerId) {
+    attackerWins = abandonerId === duel.defender.id;
+    outcome = attackerWins ? 'CAPTURED' : 'DEFENDED';
+  } else {
+    // Tie goes to defender
+    attackerWins = atkM > defM;
+    outcome = attackerWins ? 'CAPTURED' : 'DEFENDED';
+  }
+
+  const winner = outcome === 'INVALID_GPS' ? null : attackerWins ? duel.attacker : duel.defender;
+
+  if (attackerWins && outcome === 'CAPTURED') {
+    db.prepare(
+      `INSERT INTO territories (room_id, cell_id, lat_idx, lng_idx, owner_id, captured_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(room_id, cell_id) DO UPDATE SET owner_id = excluded.owner_id, captured_at = excluded.captured_at`
+    ).run(duel.roomId, duel.cellId, duel.latIdx, duel.lngIdx, duel.attacker.id, now);
+
+    io.to(duel.roomId).emit('territory:captured', {
+      cell_id: duel.cellId,
+      lat_idx: duel.latIdx,
+      lng_idx: duel.lngIdx,
+      owner_id: duel.attacker.id,
+      owner_name: duel.attacker.username,
+      owner_color: duel.attacker.color,
+      captured_at: now,
+      stolen_from: duel.defender.id,
+    });
+
+    const lossMsg = `ALARM! ${duel.attacker.username} 1v1 savaşında toprağınızı ele geçirdi (${atkM}m - ${defM}m)!`;
+    const notifId = uuidv4();
+    db.prepare(
+      `INSERT INTO notifications (id, user_id, room_id, type, message, attacker_name, read, created_at)
+       VALUES (?, ?, ?, 'TERRITORY_LOST_DUEL', ?, ?, 0, ?)`
+    ).run(notifId, duel.defender.id, duel.roomId, lossMsg, duel.attacker.username, now);
+
+    emitToUser(duel.defender.id, 'territory:under_attack', {
+      id: notifId,
+      roomId: duel.roomId,
+      attackerName: duel.attacker.username,
+      message: lossMsg,
+      timestamp: now,
+    });
+  }
+
+  db.prepare(
+    `INSERT INTO duel_history (id, room_id, cell_id, attacker_id, defender_id, attacker_meters, defender_meters, winner_id, outcome, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    duel.id,
+    duel.roomId,
+    duel.cellId,
+    duel.attacker.id,
+    duel.defender.id,
+    atkM,
+    defM,
+    winner?.id || null,
+    outcome,
+    now
+  );
+
+  const resultPayload = {
+    duelId: duel.id,
+    roomId: duel.roomId,
+    cellId: duel.cellId,
+    outcome,
+    reason,
+    winnerId: winner?.id || null,
+    winnerName: winner?.username || null,
+    winnerRole: winner ? (winner.id === duel.attacker.id ? 'attacker' : 'defender') : null,
+    attacker: { ...duel.attacker, meters: atkM },
+    defender: { ...duel.defender, meters: defM },
+  };
+
+  emitToUser(duel.attacker.id, 'duel:finished', resultPayload);
+  emitToUser(duel.defender.id, 'duel:finished', resultPayload);
+  io.to(duel.roomId).emit('leaderboard:update', { players: getRoomLeaderboard(duel.roomId) });
+}
+
+function start1v1Duel(roomId, cellId, latIdx, lngIdx, attacker, defender) {
+  const cellKey = `${roomId}:${cellId}`;
+  const atkKey = `${roomId}:${attacker.id}`;
+  const defKey = `${roomId}:${defender.id}`;
+
+  if (cellLocks.has(cellKey) || playerInDuel.has(atkKey) || playerInDuel.has(defKey)) {
+    return false;
+  }
+
+  const duelId = uuidv4();
+  const duel = {
+    id: duelId,
+    roomId,
+    cellId,
+    latIdx,
+    lngIdx,
+    status: 'countdown',
+    countdown: 3,
+    attacker: { id: attacker.id, username: attacker.username, color: attacker.color, meters: 0, lowGpsCount: 0 },
+    defender: { id: defender.id, username: defender.username, color: defender.color, meters: 0, lowGpsCount: 0 },
+    startedAt: null,
+    endsAt: null,
+    finished: false,
+    timer: null,
+    countdownTimer: null,
+  };
+
+  activeDuels.set(duelId, duel);
+  cellLocks.set(cellKey, duelId);
+  playerInDuel.set(atkKey, duelId);
+  playerInDuel.set(defKey, duelId);
+
+  const startPayload = {
+    duelId,
+    roomId,
+    cellId,
+    countdown: 3,
+    attacker: duel.attacker,
+    defender: duel.defender,
+  };
+  emitToUser(attacker.id, 'duel:started', startPayload);
+  emitToUser(defender.id, 'duel:started', startPayload);
+
+  let cd = 3;
+  duel.countdownTimer = setInterval(() => {
+    if (duel.finished) return clearInterval(duel.countdownTimer);
+    cd -= 1;
+    if (cd > 0) {
+      duel.countdown = cd;
+      emitToUser(attacker.id, 'duel:countdown', { duelId, countdown: cd });
+      emitToUser(defender.id, 'duel:countdown', { duelId, countdown: cd });
+    } else if (cd === 0) {
+      clearInterval(duel.countdownTimer);
+      duel.status = 'racing';
+      duel.startedAt = Date.now();
+      duel.endsAt = duel.startedAt + 10000;
+
+      emitToUser(attacker.id, 'duel:countdown', { duelId, countdown: 'SAVAŞ BAŞLADI!' });
+      emitToUser(defender.id, 'duel:countdown', { duelId, countdown: 'SAVAŞ BAŞLADI!' });
+
+      duel.timer = setInterval(() => {
+        if (duel.finished) return clearInterval(duel.timer);
+        const remainingMs = Math.max(0, duel.endsAt - Date.now());
+        const remainingSec = Math.ceil(remainingMs / 1000);
+        const atkM = Number(duel.attacker.meters.toFixed(1));
+        const defM = Number(duel.defender.meters.toFixed(1));
+        const leader = atkM > defM ? 'attacker' : defM > atkM ? 'defender' : 'tie';
+
+        emitToUser(attacker.id, 'duel:tick', { duelId, remainingSec, attackerMeters: atkM, defenderMeters: defM, leader });
+        emitToUser(defender.id, 'duel:tick', { duelId, remainingSec, attackerMeters: atkM, defenderMeters: defM, leader });
+
+        if (remainingMs <= 0) {
+          finishDuel(duelId, 'TIMEOUT');
+        }
+      }, 400);
+    }
+  }, 1000);
+
+  return true;
+}
 
 const PALETTE = ['#00F5D4', '#FF3366', '#FFD166', '#9B5DE5', '#3A86FF', '#FB5607', '#06D6A0', '#F15BB5'];
 
@@ -213,6 +407,21 @@ app.get('/api/notifications/:userId', (req, res) => {
   res.json({ notifications: list });
 });
 
+app.get('/api/duels/:roomId', (req, res) => {
+  const duels = db
+    .prepare(
+      `SELECT d.*, ua.username AS attacker_name, ud.username AS defender_name
+       FROM duel_history d
+       JOIN users ua ON ua.id = d.attacker_id
+       JOIN users ud ON ud.id = d.defender_id
+       WHERE d.room_id = ?
+       ORDER BY d.created_at DESC
+       LIMIT 20`
+    )
+    .all(req.params.roomId.toUpperCase());
+  res.json({ duels });
+});
+
 app.post('/api/notifications/:userId/read', (req, res) => {
   db.prepare('UPDATE notifications SET read = 1 WHERE user_id = ?').run(req.params.userId);
   res.json({ ok: true });
@@ -312,6 +521,14 @@ io.on('connection', (socket) => {
     io.to(cleanRoomId).emit('leaderboard:update', { players: getRoomLeaderboard(cleanRoomId) });
   });
 
+  socket.on('duel:leave', ({ duelId, userId }) => {
+    const duel = activeDuels.get(duelId);
+    if (!duel) return;
+    if (duel.attacker.id === userId || duel.defender.id === userId) {
+      finishDuel(duelId, 'ABANDONED', userId);
+    }
+  });
+
   socket.on('player:move', ({ roomId, userId, lat, lng, accuracy, motion }) => {
     const cleanRoomId = roomId.toUpperCase();
     const room = db.prepare('SELECT status, mode FROM rooms WHERE id = ?').get(cleanRoomId);
@@ -320,6 +537,47 @@ io.on('connection', (socket) => {
     const stateKey = `${cleanRoomId}:${userId}`;
     const prevState = moveStates.get(stateKey);
     const now = Date.now();
+
+    // Check if player is currently inside a 1v1 Territory Duel
+    const activeDuelId = playerInDuel.get(stateKey);
+    if (activeDuelId) {
+      const duel = activeDuels.get(activeDuelId);
+      if (!duel || duel.status !== 'racing') return;
+
+      const check = validateMovement(prevState, { lat, lng, accuracy, timestamp: now, motion });
+      if (!check.valid) {
+        if (check.reason === 'LOW_GPS_ACCURACY') {
+          const fighter = duel.attacker.id === userId ? duel.attacker : duel.defender;
+          fighter.lowGpsCount += 1;
+          socket.emit('movement:rejected', { reason: check.reason, detail: check.detail });
+          if (fighter.lowGpsCount >= 8) {
+            finishDuel(activeDuelId, 'INVALID_GPS');
+          }
+        } else if (check.reason !== 'STATIONARY') {
+          socket.emit('movement:rejected', { reason: check.reason, detail: check.detail });
+        }
+        return;
+      }
+
+      moveStates.set(stateKey, { lat, lng, timestamp: now, lastSeq: check.seq ?? prevState?.lastSeq });
+      // Safe walking speed enforcement (reject sprinting > 4.2 m/s, clamp tick to safe brisk walk)
+      if (check.speed > 4.2) {
+        socket.emit('movement:rejected', { reason: 'SAFE_WALK_ONLY', detail: 'Güvenlik için koşmayın, normal yürüyün!' });
+        return;
+      }
+      const fighter = duel.attacker.id === userId ? duel.attacker : duel.defender;
+      fighter.meters += check.distance || 0;
+
+      const remainingMs = Math.max(0, duel.endsAt - Date.now());
+      const remainingSec = Math.ceil(remainingMs / 1000);
+      const atkM = Number(duel.attacker.meters.toFixed(1));
+      const defM = Number(duel.defender.meters.toFixed(1));
+      const leader = atkM > defM ? 'attacker' : defM > atkM ? 'defender' : 'tie';
+
+      emitToUser(duel.attacker.id, 'duel:tick', { duelId: duel.id, remainingSec, attackerMeters: atkM, defenderMeters: defM, leader });
+      emitToUser(duel.defender.id, 'duel:tick', { duelId: duel.id, remainingSec, attackerMeters: atkM, defenderMeters: defM, leader });
+      return;
+    }
 
     const check = validateMovement(prevState, { lat, lng, accuracy, timestamp: now, motion });
 
@@ -458,6 +716,25 @@ io.on('connection', (socket) => {
 
     if (!existingCell || existingCell.owner_id !== userId) {
       const previousOwnerId = existingCell ? existingCell.owner_id : null;
+      const cellKey = `${cleanRoomId}:${cellId}`;
+
+      // If cell is locked in a 1v1 duel, block third-party interference
+      if (cellLocks.has(cellKey)) {
+        return;
+      }
+
+      // If another online non-spectator player owns this territory, trigger 1v1 Territory Duel!
+      if (previousOwnerId && previousOwnerId !== userId && room.mode !== 'vs') {
+        const defRow = db
+          .prepare('SELECT rp.online, rp.spectator, u.id, u.username, u.color FROM room_players rp JOIN users u ON u.id = rp.user_id WHERE rp.room_id = ? AND rp.user_id = ?')
+          .get(cleanRoomId, previousOwnerId);
+
+        const defOnline = defRow && (defRow.online === 1 || (userSockets.get(previousOwnerId)?.size || 0) > 0);
+        if (defOnline && !defRow.spectator && !playerInDuel.has(`${cleanRoomId}:${previousOwnerId}`)) {
+          const started = start1v1Duel(cleanRoomId, cellId, latIdx, lngIdx, user, defRow);
+          if (started) return;
+        }
+      }
 
       db.prepare(
         `INSERT INTO territories (room_id, cell_id, lat_idx, lng_idx, owner_id, captured_at)

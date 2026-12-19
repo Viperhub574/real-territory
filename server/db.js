@@ -86,6 +86,19 @@ db.exec(`
     read INTEGER DEFAULT 0,
     created_at INTEGER NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS duel_history (
+    id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    cell_id TEXT NOT NULL,
+    attacker_id TEXT NOT NULL,
+    defender_id TEXT NOT NULL,
+    attacker_meters REAL NOT NULL,
+    defender_meters REAL NOT NULL,
+    winner_id TEXT,
+    outcome TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
 `);
 
 // Safe migrations for existing databases
