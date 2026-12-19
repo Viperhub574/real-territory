@@ -581,18 +581,17 @@ io.on('connection', (socket) => {
 
     const check = validateMovement(prevState, { lat, lng, accuracy, timestamp: now, motion });
 
+    const rp = db.prepare('SELECT eliminated, spectator, steps FROM room_players WHERE room_id = ? AND user_id = ?').get(cleanRoomId, userId);
+    if (rp?.eliminated || rp?.spectator) return;
+
     if (!check.valid) {
       if (check.reason !== 'STATIONARY') {
-        socket.emit('movement:rejected', { reason: check.reason, detail: check.detail });
+        socket.emit('movement:rejected', { reason: check.reason, detail: check.detail, serverSteps: rp?.steps || 0 });
       }
-      // Do not update moveStates on teleport/shake so they can't anchor a spoofed point
       return;
     }
 
-    const rp = db.prepare('SELECT eliminated, spectator FROM room_players WHERE room_id = ? AND user_id = ?').get(cleanRoomId, userId);
-    if (rp?.eliminated || rp?.spectator) return;
-
-    // Anti-shake-in-place lock: allow up to 20 indoor steps before requiring 1.2m GPS displacement
+    // Anti-shake-in-place lock: max 2 steps allowed before requiring >= 1.0m real GPS displacement
     let anchorLat = prevState?.anchorLat ?? lat;
     let anchorLng = prevState?.anchorLng ?? lng;
     let unconfirmedSteps = prevState?.unconfirmedSteps ?? 0;
@@ -601,16 +600,17 @@ io.on('connection', (socket) => {
       ? haversineMeters(anchorLat, anchorLng, lat, lng)
       : 0;
 
-    if (anchorDist >= 1.2) {
+    if (anchorDist >= 1.0) {
       anchorLat = lat;
       anchorLng = lng;
       unconfirmedSteps = 0;
-    } else if (check.detectedSteps > 0 && accuracy != null && accuracy <= 35) {
+    } else if (check.detectedSteps > 0) {
       unconfirmedSteps += check.detectedSteps;
-      if (unconfirmedSteps > 20) {
+      if (unconfirmedSteps > 2) {
         socket.emit('movement:rejected', {
           reason: 'STATIONARY_SHAKE',
-          detail: 'Yerinde kalındı — devam etmek için yürü!',
+          detail: 'Yerinde sallama engellendi — adım için gerçek GPS yürümesi gerekli!',
+          serverSteps: rp?.steps || 0,
         });
         return;
       }
@@ -796,9 +796,9 @@ io.on('connection', (socket) => {
   });
 });
 
-// VS Mode: eliminate players who stop walking for > 10 seconds
+// VS Mode: eliminate players immediately when they stop walking (> 3 seconds idle)
 setInterval(() => {
-  const cutoff = Date.now() - 10000;
+  const cutoff = Date.now() - 3000;
   const stale = db
     .prepare(
       `SELECT rp.room_id, rp.user_id, u.username
@@ -821,7 +821,7 @@ setInterval(() => {
   for (const r of activeVs) {
     io.to(r.id).emit('leaderboard:update', { players: getRoomLeaderboard(r.id) });
   }
-}, 2000);
+}, 1000);
 
 const PORT = process.env.PORT || 3001;
 server.listen(PORT, () => {

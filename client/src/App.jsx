@@ -105,6 +105,7 @@ export default function App() {
   const accuracyCircleRef = useRef(null);
   const myPosRef = useRef(null);
   const localStepsRef = useRef(0);
+  const serverStepsRef = useRef(0);
 
   // Initialize Socket.IO
   useEffect(() => {
@@ -119,6 +120,7 @@ export default function App() {
       setLastRoomId(r.id);
 
       const me = p.find((pl) => pl.id === user?.id);
+      serverStepsRef.current = me?.steps || 0;
       localStepsRef.current = me?.steps || 0;
       setLocalSteps(localStepsRef.current);
 
@@ -140,9 +142,12 @@ export default function App() {
     s.on('leaderboard:update', ({ players: p }) => {
       setPlayers(p);
       const me = p.find((pl) => pl.id === user?.id);
-      if (me && me.steps > localStepsRef.current) {
-        localStepsRef.current = me.steps;
-        setLocalSteps(me.steps);
+      if (me) {
+        serverStepsRef.current = me.steps || 0;
+        if (me.steps >= localStepsRef.current) {
+          localStepsRef.current = me.steps;
+          setLocalSteps(me.steps);
+        }
       }
     });
 
@@ -259,8 +264,12 @@ export default function App() {
       setTimeout(() => setAlarm(null), 8000);
     });
 
-    s.on('movement:rejected', ({ detail }) => {
+    s.on('movement:rejected', ({ detail, serverSteps }) => {
       setGpsStatus({ text: detail || 'Hareket doğrulanamadı', ok: false });
+      if (typeof serverSteps === 'number') {
+        localStepsRef.current = serverSteps;
+        setLocalSteps(serverSteps);
+      }
     });
 
     s.on('error:msg', ({ message }) => {
@@ -411,10 +420,13 @@ export default function App() {
 
     const motionTracker = createMotionTracker(() => {
       if (room.status === 'active' && !isSpectator) {
-        // 0ms instant step increment synced directly with white light flash
-        localStepsRef.current += 1;
-        setLocalSteps(localStepsRef.current);
-        triggerStepFlash();
+        // Cap optimistic step lead at +2 ahead of server confirmation so stationary shaking never builds up
+        const confirmed = serverStepsRef.current;
+        if (localStepsRef.current - confirmed < 2) {
+          localStepsRef.current += 1;
+          setLocalSteps(localStepsRef.current);
+          triggerStepFlash();
+        }
 
         const now = Date.now();
         if (myPosRef.current && now - lastEmitAt >= 280) {
@@ -573,7 +585,7 @@ export default function App() {
 
   const myPlayer = players.find((p) => p.id === user?.id);
   const displaySteps = Math.max(myPlayer?.steps || 0, localSteps);
-  const displayMeters = Math.max(myPlayer?.meters || 0, displaySteps);
+  const displayMeters = myPlayer?.meters || 0;
   const activeContenders = players.filter((p) => !p.spectator);
   const alivePlayers = activeContenders.filter((p) => !p.eliminated);
   const aliveCount = alivePlayers.length;
@@ -1090,11 +1102,11 @@ export default function App() {
               const pSteps = isMe ? displaySteps : (p.steps || 0);
               const pMeters = isMe ? displayMeters : (p.meters || 0);
               const idleSec = flashMe ? 0 : (p.idle_sec ?? 0);
-              const dangerPct = p.eliminated ? 100 : Math.min(100, (idleSec / 10) * 100);
-              const statusText = p.eliminated ? 'ELENDİ' : idleSec >= 4 ? 'DURUYOR!' : 'YÜRÜYOR';
+              const dangerPct = p.eliminated ? 100 : Math.min(100, (idleSec / 3) * 100);
+              const statusText = p.eliminated ? 'ELENDİ' : idleSec >= 2 ? 'DURUYOR!' : 'YÜRÜYOR';
               const statusColor = p.eliminated
                 ? 'bg-red-500/25 text-red-300 border-red-500/50'
-                : idleSec >= 4
+                : idleSec >= 2
                 ? 'bg-amber-500/25 text-amber-300 border-amber-500/50 animate-pulse'
                 : 'bg-emerald-500/25 text-emerald-300 border-emerald-500/50';
 
@@ -1144,7 +1156,7 @@ export default function App() {
                     <div className="h-1.5 w-full bg-slate-950 rounded-full overflow-hidden">
                       <div
                         className={`h-full transition-all duration-300 ${
-                          idleSec >= 6 ? 'bg-red-500' : idleSec >= 3 ? 'bg-amber-400' : 'bg-emerald-400'
+                          idleSec >= 2 ? 'bg-red-500' : idleSec >= 1 ? 'bg-amber-400' : 'bg-emerald-400'
                         }`}
                         style={{ width: `${dangerPct}%` }}
                       />

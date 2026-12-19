@@ -62,9 +62,8 @@ export function sendOSNotification(title, body) {
 }
 
 /**
- * 100x Smoother Band-Pass Gravity-Compensated Step Detector.
- * Uses adaptive gravity baseline + 3-tap smoothing + true rising-edge shake detection.
- * Normal walking never triggers false shake alerts; violent rapid shaking is rejected.
+ * Strict Band-Pass Gravity-Compensated Step Detector.
+ * Rejects hand shaking (gyro rotation, rapid oscillations >= 4/sec, high |dyn| > 11.5).
  */
 export function createMotionTracker(onStepCallback) {
   let sensorAvailable = false;
@@ -93,7 +92,6 @@ export function createMotionTracker(onStepCallback) {
     const now = Date.now();
     const mag = Math.sqrt((acc.x || 0) ** 2 + (acc.y || 0) ** 2 + (acc.z || 0) ** 2);
 
-    // Adaptive gravity baseline & smoothed linear dynamic wave
     gravityBaseline = gravityBaseline * 0.9 + mag * 0.1;
     const dyn = mag - gravityBaseline;
 
@@ -114,39 +112,38 @@ export function createMotionTracker(onStepCallback) {
     if (gyroSamples.length > 25) gyroSamples.shift();
 
     const gyroAvg = gyroSamples.reduce((a, b) => a + b, 0) / gyroSamples.length;
-    const violentDynCount = dynSamples.filter((v) => v > 16.5).length;
+    const highDynCount = dynSamples.filter((v) => v > 11.5).length;
 
-    // Count true rising edges (> 2.8 m/s^2) only once per oscillation cycle
-    if (smoothDyn > 2.8 && !wasAboveShakePeak) {
+    if (smoothDyn > 2.0 && !wasAboveShakePeak) {
       wasAboveShakePeak = true;
       peakTimestamps.push(now);
       while (peakTimestamps.length > 0 && now - peakTimestamps[0] > 1000) {
         peakTimestamps.shift();
       }
-    } else if (smoothDyn < 0.3) {
+    } else if (smoothDyn < 0.2) {
       wasAboveShakePeak = false;
     }
 
-    // Anti-cheat classifications (only violent shaking/slamming/jumping triggers)
-    isImpact = Math.abs(dyn) > 32;
-    const freeFallSamples = accSamples.filter((v) => v < 4.5).length;
-    const reboundSamples = accSamples.filter((v) => v > 28).length;
-    isJumping = freeFallSamples >= 3 && reboundSamples >= 2;
+    isImpact = Math.abs(dyn) > 26;
+    const freeFallSamples = accSamples.filter((v) => v < 5.5).length;
+    const reboundSamples = accSamples.filter((v) => v > 23).length;
+    isJumping = freeFallSamples >= 2 && reboundSamples >= 1;
 
-    const rapidShake = peakTimestamps.length >= 6;
-    const sustainedShake = violentDynCount >= 8 || gyroAvg > 360;
+    // Hand shaking causes rapid oscillation (>= 4 peaks/sec), high linear force (> 11.5), or wrist rotation (> 95 deg/s)
+    const rapidShake = peakTimestamps.length >= 4;
+    const sustainedShake = highDynCount >= 3 || gyroAvg > 95 || gyroMag > 140;
 
     if (rapidShake || sustainedShake || isImpact || isJumping) {
       isShaking = true;
       pendingSteps = 0;
-      shakeCooldownUntil = now + 1000;
+      shakeCooldownUntil = now + 1800;
     } else if (now > shakeCooldownUntil) {
       isShaking = false;
     }
 
-    // Clean walking stride detection using smoothed gravity-compensated wave
+    // Genuine walking stride (min 400ms apart, smooth wave 0.9 - 9.0 m/s^2)
     if (now > shakeCooldownUntil && !isShaking && !isImpact && !isJumping) {
-      if (smoothDyn > 0.85 && !inStride && now - lastStepAt >= 330) {
+      if (smoothDyn > 0.9 && smoothDyn < 9.0 && !inStride && now - lastStepAt >= 400) {
         inStride = true;
         pendingSteps += 1;
         lastStepAt = now;

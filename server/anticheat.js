@@ -116,14 +116,14 @@ export function validateMovement(prevState, nextPayload) {
     return { valid: false, reason: 'JUMP_DETECTED', detail: 'Zıplama tespit edildi!' };
   }
 
-  if (dist < 0.3 && detectedSteps <= 0) {
+  if (dist < 0.5 && detectedSteps <= 0) {
     return { valid: false, reason: 'STATIONARY', detail: 'Sabit duruluyor' };
   }
 
-  // 1 step = 1 meter
+  // Keep real GPS distance strictly separate from step count
   return {
     valid: true,
-    distance: Math.max(dist >= 0.3 ? dist : 0, detectedSteps * 1.0),
+    distance: dist >= 0.5 ? dist : 0,
     speed,
     detectedSteps,
     sensorAvailable: Boolean(motion?.sensorAvailable),
