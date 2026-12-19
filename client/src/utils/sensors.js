@@ -63,8 +63,8 @@ export function sendOSNotification(title, body) {
 
 /**
  * 100x Smoother Band-Pass Gravity-Compensated Step Detector.
- * Uses adaptive gravity baseline + 3-tap smoothing so normal walking is 100% fluid
- * while sustained shaking, wrist-flicking, table slams, and jumping are rejected.
+ * Uses adaptive gravity baseline + 3-tap smoothing + true rising-edge shake detection.
+ * Normal walking never triggers false shake alerts; violent rapid shaking is rejected.
  */
 export function createMotionTracker(onStepCallback) {
   let sensorAvailable = false;
@@ -82,6 +82,7 @@ export function createMotionTracker(onStepCallback) {
   let pendingSteps = 0;
   let lastStepAt = 0;
   let inStride = false;
+  let wasAboveShakePeak = false;
   let packetSeq = 0;
 
   const onMotion = (e) => {
@@ -93,7 +94,7 @@ export function createMotionTracker(onStepCallback) {
     const mag = Math.sqrt((acc.x || 0) ** 2 + (acc.y || 0) ** 2 + (acc.z || 0) ** 2);
 
     // Adaptive gravity baseline & smoothed linear dynamic wave
-    gravityBaseline = gravityBaseline * 0.92 + mag * 0.08;
+    gravityBaseline = gravityBaseline * 0.9 + mag * 0.1;
     const dyn = mag - gravityBaseline;
 
     dynWindow.push(dyn);
@@ -113,44 +114,47 @@ export function createMotionTracker(onStepCallback) {
     if (gyroSamples.length > 25) gyroSamples.shift();
 
     const gyroAvg = gyroSamples.reduce((a, b) => a + b, 0) / gyroSamples.length;
-    const violentDynCount = dynSamples.filter((v) => v > 13.5).length;
+    const violentDynCount = dynSamples.filter((v) => v > 16.5).length;
 
-    // Track upward crossings to catch > 4.5 Hz rapid shaking
-    if (smoothDyn > 1.0 && !inStride) {
+    // Count true rising edges (> 2.8 m/s^2) only once per oscillation cycle
+    if (smoothDyn > 2.8 && !wasAboveShakePeak) {
+      wasAboveShakePeak = true;
       peakTimestamps.push(now);
       while (peakTimestamps.length > 0 && now - peakTimestamps[0] > 1000) {
         peakTimestamps.shift();
       }
+    } else if (smoothDyn < 0.3) {
+      wasAboveShakePeak = false;
     }
 
-    // Anti-cheat classifications (high specificity so normal walking never triggers):
-    isImpact = Math.abs(dyn) > 26;
-    const freeFallSamples = accSamples.filter((v) => v < 5.5).length;
-    const reboundSamples = accSamples.filter((v) => v > 24.5).length;
-    isJumping = freeFallSamples >= 2 && reboundSamples >= 1;
+    // Anti-cheat classifications (only violent shaking/slamming/jumping triggers)
+    isImpact = Math.abs(dyn) > 32;
+    const freeFallSamples = accSamples.filter((v) => v < 4.5).length;
+    const reboundSamples = accSamples.filter((v) => v > 28).length;
+    isJumping = freeFallSamples >= 3 && reboundSamples >= 2;
 
-    const rapidShake = peakTimestamps.length >= 5;
-    const sustainedShake = violentDynCount >= 4 || gyroAvg > 240;
+    const rapidShake = peakTimestamps.length >= 6;
+    const sustainedShake = violentDynCount >= 8 || gyroAvg > 360;
 
     if (rapidShake || sustainedShake || isImpact || isJumping) {
       isShaking = true;
       pendingSteps = 0;
-      shakeCooldownUntil = now + 1200;
+      shakeCooldownUntil = now + 1000;
     } else if (now > shakeCooldownUntil) {
       isShaking = false;
     }
 
     // Clean walking stride detection using smoothed gravity-compensated wave
     if (now > shakeCooldownUntil && !isShaking && !isImpact && !isJumping) {
-      if (smoothDyn > 0.95 && !inStride && now - lastStepAt >= 350) {
+      if (smoothDyn > 0.85 && !inStride && now - lastStepAt >= 330) {
         inStride = true;
         pendingSteps += 1;
         lastStepAt = now;
         if (onStepCallback) onStepCallback();
-      } else if (smoothDyn < -0.35) {
+      } else if (smoothDyn < -0.3) {
         inStride = false;
       }
-    } else if (smoothDyn < -0.35) {
+    } else if (smoothDyn < -0.3) {
       inStride = false;
     }
   };

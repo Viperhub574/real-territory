@@ -70,12 +70,16 @@ export default function App() {
   const [room, setRoom] = useState(null);
   const [players, setPlayers] = useState([]);
   const [territories, setTerritories] = useState({});
+  const [polygons, setPolygons] = useState([]);
+  const [trails, setTrails] = useState({});
   const [isSpectator, setIsSpectator] = useState(false);
   const [alarm, setAlarm] = useState(null);
   const [captureToast, setCaptureToast] = useState(null);
   const [gpsStatus, setGpsStatus] = useState({ text: 'GPS Bekleniyor...', ok: true });
   const [sensorSupported, setSensorSupported] = useState(true);
   const [stepFlash, setStepFlash] = useState(false);
+  const [localSteps, setLocalSteps] = useState(0);
+  const [vsElapsedSec, setVsElapsedSec] = useState(0);
   const [captureFlash, setCaptureFlash] = useState(false);
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -94,39 +98,70 @@ export default function App() {
   const mapRef = useRef(null);
   const mapContainerRef = useRef(null);
   const cellLayersRef = useRef(new Map());
+  const polyLayersRef = useRef(new Map());
+  const trailLayersRef = useRef(new Map());
   const playerMarkersRef = useRef(new Map());
-  const trailLineRef = useRef(null);
-  const trailCoordsRef = useRef([]);
   const accuracyCircleRef = useRef(null);
   const myPosRef = useRef(null);
+  const localStepsRef = useRef(0);
 
   // Initialize Socket.IO
   useEffect(() => {
     const s = io(SERVER_URL, { autoConnect: true });
     socketRef.current = s;
 
-    s.on('room:state', ({ room: r, players: p, territories: t, isSpectator: spec }) => {
+    s.on('room:state', ({ room: r, players: p, territories: t, polygons: polys, trails: trs, isSpectator: spec }) => {
       setRoom(r);
       setPlayers(p);
       setIsSpectator(Boolean(spec));
       localStorage.setItem('rt_last_room', r.id);
       setLastRoomId(r.id);
 
+      const me = p.find((pl) => pl.id === user?.id);
+      localStepsRef.current = me?.steps || 0;
+      setLocalSteps(localStepsRef.current);
+
       const mapObj = {};
-      t.forEach((cell) => {
+      (t || []).forEach((cell) => {
         mapObj[cell.cell_id] = cell;
       });
       setTerritories(mapObj);
-      trailCoordsRef.current = [];
+      setPolygons(polys || []);
+
+      const trailObj = {};
+      (trs || []).forEach((tr) => {
+        trailObj[tr.user_id] = tr;
+      });
+      setTrails(trailObj);
       setScreen('game');
     });
 
     s.on('leaderboard:update', ({ players: p }) => {
       setPlayers(p);
+      const me = p.find((pl) => pl.id === user?.id);
+      if (me && me.steps > localStepsRef.current) {
+        localStepsRef.current = me.steps;
+        setLocalSteps(me.steps);
+      }
     });
 
     s.on('game:started', () => {
       setRoom((prev) => (prev ? { ...prev, status: 'active' } : prev));
+      setVsElapsedSec(0);
+    });
+
+    s.on('polygon:captured', (poly) => {
+      setPolygons((prev) => [...prev, poly]);
+      if (poly.owner_id === user?.id) {
+        setCaptureFlash(true);
+        setCaptureToast(`🎉 Alan Kapatıldı! +${poly.area_m2} m² renginle doldu!`);
+        setTimeout(() => setCaptureFlash(false), 750);
+        setTimeout(() => setCaptureToast(null), 3200);
+      }
+    });
+
+    s.on('trail:update', (tr) => {
+      setTrails((prev) => ({ ...prev, [tr.user_id]: tr }));
     });
 
     s.on('territory:captured', (cell) => {
@@ -159,21 +194,6 @@ export default function App() {
         playerMarkersRef.current.set(userId, marker);
       } else {
         marker.setLatLng([lat, lng]);
-      }
-
-      if (userId === user?.id) {
-        trailCoordsRef.current.push([lat, lng]);
-        if (trailCoordsRef.current.length > 200) trailCoordsRef.current.shift();
-        if (!trailLineRef.current) {
-          trailLineRef.current = L.polyline(trailCoordsRef.current, {
-            color,
-            weight: 4,
-            opacity: 0.75,
-            dashArray: '6, 6',
-          }).addTo(mapRef.current);
-        } else {
-          trailLineRef.current.setLatLngs(trailCoordsRef.current);
-        }
       }
     });
 
@@ -229,11 +249,57 @@ export default function App() {
       map.remove();
       mapRef.current = null;
       cellLayersRef.current.clear();
+      polyLayersRef.current.clear();
+      trailLayersRef.current.clear();
       playerMarkersRef.current.clear();
-      trailLineRef.current = null;
       accuracyCircleRef.current = null;
     };
   }, [screen]);
+
+  // Sync filled polygons & player lines onto Leaflet map
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    polygons.forEach((poly) => {
+      if (!polyLayersRef.current.has(poly.id) && poly.coords?.length >= 3) {
+        const layer = L.polygon(poly.coords, {
+          color: poly.owner_color,
+          weight: 3,
+          opacity: 0.95,
+          fillColor: poly.owner_color,
+          fillOpacity: 0.48,
+        })
+          .bindTooltip(`${poly.owner_name} • ${poly.area_m2} m² Alan`, { className: 'rt-tooltip' })
+          .addTo(map);
+        polyLayersRef.current.set(poly.id, layer);
+      }
+    });
+  }, [polygons]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    Object.values(trails).forEach((tr) => {
+      if (!tr.coords || tr.coords.length === 0) return;
+      const existing = trailLayersRef.current.get(tr.user_id);
+      if (existing) {
+        existing.setLatLngs(tr.coords);
+      } else {
+        const line = L.polyline(tr.coords, {
+          color: tr.color,
+          weight: 6,
+          opacity: 0.9,
+          lineCap: 'round',
+          lineJoin: 'round',
+        })
+          .bindTooltip(`${tr.username} Çizgisi`, { className: 'rt-tooltip' })
+          .addTo(map);
+        trailLayersRef.current.set(tr.user_id, line);
+      }
+    });
+  }, [trails]);
 
   // Sync territory cells onto Leaflet map
   useEffect(() => {
@@ -268,12 +334,20 @@ export default function App() {
     });
   }, [territories]);
 
+  // VS Match Elapsed Timer
+  useEffect(() => {
+    if (screen !== 'game' || room?.mode !== 'vs' || room?.status !== 'active') return;
+    const t = setInterval(() => setVsElapsedSec((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, [screen, room?.mode, room?.status]);
+
   // Real GPS + Accelerometer/Gyroscope tracking during active game
   useEffect(() => {
     if (screen !== 'game' || !room || !user) return;
     requestNotificationPermission();
 
     let flashTimer = null;
+    let lastEmitAt = 0;
     const triggerStepFlash = () => {
       setStepFlash(true);
       if (flashTimer) clearTimeout(flashTimer);
@@ -281,7 +355,25 @@ export default function App() {
     };
 
     const motionTracker = createMotionTracker(() => {
-      if (room.status === 'active' && !isSpectator) triggerStepFlash();
+      if (room.status === 'active' && !isSpectator) {
+        // 0ms instant step increment synced directly with white light flash
+        localStepsRef.current += 1;
+        setLocalSteps(localStepsRef.current);
+        triggerStepFlash();
+
+        const now = Date.now();
+        if (myPosRef.current && now - lastEmitAt >= 280) {
+          lastEmitAt = now;
+          socketRef.current?.emit('player:move', {
+            roomId: room.id,
+            userId: user.id,
+            lat: myPosRef.current[0],
+            lng: myPosRef.current[1],
+            accuracy: 20,
+            motion: motionTracker.getStats(),
+          });
+        }
+      }
     });
 
     let wakeLock = null;
@@ -425,8 +517,12 @@ export default function App() {
   }
 
   const myPlayer = players.find((p) => p.id === user?.id);
+  const displaySteps = Math.max(myPlayer?.steps || 0, localSteps);
+  const displayMeters = Math.max(myPlayer?.meters || 0, displaySteps);
   const activeContenders = players.filter((p) => !p.spectator);
-  const aliveCount = activeContenders.filter((p) => !p.eliminated).length;
+  const alivePlayers = activeContenders.filter((p) => !p.eliminated);
+  const aliveCount = alivePlayers.length;
+  const vsWinner = room?.mode === 'vs' && room?.status === 'active' && activeContenders.length >= 2 && aliveCount === 1 ? alivePlayers[0] : null;
 
   // ---------------- MENU SCREEN ----------------
   if (screen === 'menu') {
@@ -835,12 +931,12 @@ export default function App() {
                   <div className="flex items-baseline gap-2.5 flex-wrap">
                     <span className="text-3xl font-black text-white tracking-tight tabular-nums leading-none flex items-center gap-1">
                       <Footprints className="w-5 h-5 text-emerald-400" />
-                      {sensorSupported ? `${(myPlayer?.steps || 0).toLocaleString('tr-TR')}` : 'Sensör Yok'}
+                      {sensorSupported ? `${displaySteps.toLocaleString('tr-TR')}` : 'Sensör Yok'}
                     </span>
                     <span className="text-xs font-extrabold text-cyan-300">
-                      {myPlayer?.meters >= 1000
-                        ? `${(myPlayer.meters / 1000).toFixed(2)} KM`
-                        : `${myPlayer?.meters || 0} M`}
+                      {displayMeters >= 1000
+                        ? `${(displayMeters / 1000).toFixed(2)} KM`
+                        : `${displayMeters} M`}
                     </span>
                     {room?.mode !== 'vs' && (
                       <span className="text-xs font-extrabold text-emerald-300">{myPlayer?.area_m2 || 0} M²</span>
@@ -907,18 +1003,38 @@ export default function App() {
         )}
       </div>
 
-      {/* VS Arena: 4 Medium Square Cards (Map hidden, Big Steps, White Light Flash on Step) */}
+      {/* VS Arena: Esports Grade Medium Squares + 0ms Synced Steps & White Flash */}
       {room?.mode === 'vs' && room?.status === 'active' && (
-        <div className="absolute inset-x-3 top-28 bottom-16 z-10 flex items-center justify-center pointer-events-none">
+        <div className="absolute inset-x-3 top-28 bottom-16 z-10 flex flex-col items-center justify-center gap-3 pointer-events-none">
+          <div className="flex items-center gap-3 bg-slate-900/90 backdrop-blur border border-slate-700/80 px-4 py-1.5 rounded-full text-xs font-bold shadow-lg">
+            <span className="text-rose-400 flex items-center gap-1">
+              <Swords className="w-3.5 h-3.5" /> VS ARENA
+            </span>
+            <span className="text-slate-500">•</span>
+            <span className="text-emerald-300 tabular-nums">
+              {String(Math.floor(vsElapsedSec / 60)).padStart(2, '0')}:{String(vsElapsedSec % 60).padStart(2, '0')}
+            </span>
+            <span className="text-slate-500">•</span>
+            <span className="text-amber-300">Hayatta: {aliveCount}/{activeContenders.length}</span>
+          </div>
+
+          {vsWinner && (
+            <div className="bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 px-5 py-2 rounded-2xl font-black text-sm shadow-2xl animate-bounce">
+              🏆 KAZANAN: {vsWinner.username}!
+            </div>
+          )}
+
           <div
             className={`w-full max-w-lg grid gap-2.5 ${
               activeContenders.length <= 1 ? 'grid-cols-1 max-w-xs' : 'grid-cols-2'
             }`}
           >
-            {activeContenders.map((p) => {
-              const idleSec = p.idle_sec ?? 0;
+            {activeContenders.map((p, idx) => {
               const isMe = p.id === user?.id;
               const flashMe = isMe && stepFlash;
+              const pSteps = isMe ? displaySteps : (p.steps || 0);
+              const pMeters = isMe ? displayMeters : (p.meters || 0);
+              const idleSec = flashMe ? 0 : (p.idle_sec ?? 0);
               const dangerPct = p.eliminated ? 100 : Math.min(100, (idleSec / 10) * 100);
               const statusText = p.eliminated ? 'ELENDİ' : idleSec >= 4 ? 'DURUYOR!' : 'YÜRÜYOR';
               const statusColor = p.eliminated
@@ -930,17 +1046,19 @@ export default function App() {
               return (
                 <div
                   key={p.id}
-                  className={`backdrop-blur-xl border rounded-3xl p-3.5 flex flex-col justify-between aspect-square transition-all duration-150 ${
+                  style={{ borderTopColor: flashMe ? '#ffffff' : p.color }}
+                  className={`backdrop-blur-xl border-2 rounded-3xl p-3.5 flex flex-col justify-between aspect-square transition-all duration-100 ${
                     flashMe
-                      ? 'bg-white/45 border-white ring-4 ring-white shadow-[0_0_45px_rgba(255,255,255,1)] scale-[1.03]'
+                      ? 'bg-white/50 border-white ring-4 ring-white shadow-[0_0_50px_rgba(255,255,255,1)] scale-[1.03]'
                       : p.eliminated
-                      ? 'bg-slate-900/55 border-red-900/60 opacity-65'
+                      ? 'bg-slate-900/55 border-red-900/60 opacity-60'
                       : 'bg-slate-900/90 border-slate-700/80 shadow-2xl'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="w-3.5 h-3.5 rounded-full shrink-0 ring-2 ring-white/30" style={{ backgroundColor: p.color }} />
+                      <span className="text-[10px] font-black text-slate-400">#{idx + 1}</span>
+                      <span className="w-3.5 h-3.5 rounded-full shrink-0 ring-2 ring-white/40" style={{ backgroundColor: p.color }} />
                       <span className="font-extrabold text-xs truncate">
                         {p.username} {isMe ? '(Sen)' : ''}
                       </span>
@@ -952,8 +1070,8 @@ export default function App() {
 
                   <div className="text-center my-1">
                     <div className="text-[10px] text-slate-300 uppercase font-bold tracking-wider">Adım</div>
-                    <div className="text-5xl font-black text-white leading-none tracking-tight tabular-nums">
-                      {isMe && !sensorSupported ? '—' : (p.steps || 0).toLocaleString('tr-TR')}
+                    <div className="text-5xl font-black text-white leading-none tracking-tight tabular-nums drop-shadow">
+                      {isMe && !sensorSupported ? '—' : pSteps.toLocaleString('tr-TR')}
                     </div>
                   </div>
 
@@ -961,7 +1079,7 @@ export default function App() {
                     <div className="grid grid-cols-2 gap-1.5 text-center">
                       <div className="bg-slate-950/75 rounded-xl p-1.5">
                         <div className="text-[9px] text-slate-400 font-semibold">Mesafe</div>
-                        <div className="font-extrabold text-xs text-cyan-400 tabular-nums">{p.meters || 0}m</div>
+                        <div className="font-extrabold text-xs text-cyan-400 tabular-nums">{pMeters}m</div>
                       </div>
                       <div className="bg-slate-950/75 rounded-xl p-1.5">
                         <div className="text-[9px] text-slate-400 font-semibold">Durma</div>
@@ -970,7 +1088,7 @@ export default function App() {
                     </div>
                     <div className="h-1.5 w-full bg-slate-950 rounded-full overflow-hidden">
                       <div
-                        className={`h-full transition-all duration-500 ${
+                        className={`h-full transition-all duration-300 ${
                           idleSec >= 6 ? 'bg-red-500' : idleSec >= 3 ? 'bg-amber-400' : 'bg-emerald-400'
                         }`}
                         style={{ width: `${dangerPct}%` }}

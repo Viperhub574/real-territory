@@ -6,7 +6,7 @@ import cors from 'cors';
 import { Server } from 'socket.io';
 import { v4 as uuidv4 } from 'uuid';
 import db from './db.js';
-import { CELL_AREA_M2, toCell, validateMovement } from './anticheat.js';
+import { CELL_AREA_M2, detectLoopClosure, haversineMeters, polygonAreaM2, toCell, validateMovement } from './anticheat.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -32,14 +32,12 @@ function getRoomLeaderboard(roomId) {
       `SELECT u.id, u.username, u.color, u.total_steps, u.today_steps, u.total_meters,
               rp.online, rp.ready, rp.eliminated, rp.spectator, rp.steps, rp.meters,
               rp.last_lat, rp.last_lng, rp.last_move_at,
-              COUNT(t.cell_id) AS cell_count,
-              MAX(t.captured_at) AS last_capture
+              (SELECT COUNT(*) FROM territories t WHERE t.room_id = rp.room_id AND t.owner_id = u.id) AS cell_count,
+              (SELECT COALESCE(SUM(area_m2), 0) FROM room_polygons p WHERE p.room_id = rp.room_id AND p.owner_id = u.id) AS poly_area
        FROM room_players rp
        JOIN users u ON u.id = rp.user_id
-       LEFT JOIN territories t ON t.room_id = rp.room_id AND t.owner_id = u.id
        WHERE rp.room_id = ?
-       GROUP BY u.id
-       ORDER BY rp.spectator ASC, rp.eliminated ASC, cell_count DESC, rp.meters DESC, u.username ASC`
+       ORDER BY rp.spectator ASC, rp.eliminated ASC, (poly_area + rp.meters) DESC, rp.steps DESC, u.username ASC`
     )
     .all(roomId);
 
@@ -48,9 +46,10 @@ function getRoomLeaderboard(roomId) {
     const totalMeters = Math.round(r.meters || 0);
     const totalSteps = r.steps || 0;
     const idleSec = r.last_move_at ? Math.max(0, Math.floor((now - r.last_move_at) / 1000)) : 0;
+    const areaM2 = Math.round((r.poly_area || 0) + totalMeters);
     return {
       ...r,
-      area_m2: r.cell_count * CELL_AREA_M2,
+      area_m2: areaM2,
       meters: totalMeters,
       steps: totalSteps,
       user_total_steps: r.total_steps || 0,
@@ -59,6 +58,30 @@ function getRoomLeaderboard(roomId) {
       idle_sec: idleSec,
     };
   });
+}
+
+function getRoomPolygons(roomId) {
+  return db
+    .prepare(
+      `SELECT p.id, p.owner_id, p.coords_json, p.area_m2, p.captured_at, u.username AS owner_name, u.color AS owner_color
+       FROM room_polygons p
+       JOIN users u ON u.id = p.owner_id
+       WHERE p.room_id = ?`
+    )
+    .all(roomId)
+    .map((p) => ({ ...p, coords: JSON.parse(p.coords_json) }));
+}
+
+function getRoomTrails(roomId) {
+  return db
+    .prepare(
+      `SELECT pt.user_id, pt.coords_json, u.username, u.color
+       FROM player_trails pt
+       JOIN users u ON u.id = pt.user_id
+       WHERE pt.room_id = ?`
+    )
+    .all(roomId)
+    .map((t) => ({ ...t, coords: JSON.parse(t.coords_json) }));
 }
 
 function getRoomTerritories(roomId) {
@@ -249,7 +272,9 @@ io.on('connection', (socket) => {
 
     const players = getRoomLeaderboard(cleanRoomId);
     const territories = getRoomTerritories(cleanRoomId);
-    socket.emit('room:state', { room, players, territories, isSpectator: joinAsSpectator });
+    const polygons = getRoomPolygons(cleanRoomId);
+    const trails = getRoomTrails(cleanRoomId);
+    socket.emit('room:state', { room, players, territories, polygons, trails, isSpectator: joinAsSpectator });
     io.to(cleanRoomId).emit('leaderboard:update', { players });
   });
 
@@ -289,7 +314,7 @@ io.on('connection', (socket) => {
 
   socket.on('player:move', ({ roomId, userId, lat, lng, accuracy, motion }) => {
     const cleanRoomId = roomId.toUpperCase();
-    const room = db.prepare('SELECT status FROM rooms WHERE id = ?').get(cleanRoomId);
+    const room = db.prepare('SELECT status, mode FROM rooms WHERE id = ?').get(cleanRoomId);
     if (!room || room.status !== 'active') return;
 
     const stateKey = `${cleanRoomId}:${userId}`;
@@ -309,25 +334,25 @@ io.on('connection', (socket) => {
     const rp = db.prepare('SELECT eliminated, spectator FROM room_players WHERE room_id = ? AND user_id = ?').get(cleanRoomId, userId);
     if (rp?.eliminated || rp?.spectator) return;
 
-    // Anti-shake-in-place lock: require real GPS displacement (>= 1.2m) after every 8 sensor steps
+    // Anti-shake-in-place lock: allow up to 20 indoor steps before requiring 1.2m GPS displacement
     let anchorLat = prevState?.anchorLat ?? lat;
     let anchorLng = prevState?.anchorLng ?? lng;
     let unconfirmedSteps = prevState?.unconfirmedSteps ?? 0;
 
     const anchorDist = prevState?.anchorLat != null
-      ? Math.hypot((lat - anchorLat) * 111320, (lng - anchorLng) * 111320 * Math.cos((lat * Math.PI) / 180))
+      ? haversineMeters(anchorLat, anchorLng, lat, lng)
       : 0;
 
     if (anchorDist >= 1.2) {
       anchorLat = lat;
       anchorLng = lng;
       unconfirmedSteps = 0;
-    } else if (check.detectedSteps > 0) {
+    } else if (check.detectedSteps > 0 && accuracy != null && accuracy <= 35) {
       unconfirmedSteps += check.detectedSteps;
-      if (unconfirmedSteps > 8) {
+      if (unconfirmedSteps > 20) {
         socket.emit('movement:rejected', {
           reason: 'STATIONARY_SHAKE',
-          detail: 'Yerinde sallama engellendi — adım için GPS yer değişimi bekleniyor!',
+          detail: 'Yerinde kalındı — devam etmek için yürü!',
         });
         return;
       }
@@ -375,6 +400,54 @@ io.on('connection', (socket) => {
       lat,
       lng,
     });
+
+    // Trail Line + Closed Loop Polygon Fill (1 step = 1m trail, closing a loop fills interior!)
+    if (room.mode !== 'vs') {
+      const trailRow = db.prepare('SELECT coords_json FROM player_trails WHERE room_id = ? AND user_id = ?').get(cleanRoomId, userId);
+      let trail = trailRow ? JSON.parse(trailRow.coords_json) : [];
+      const lastPt = trail[trail.length - 1];
+      if (!lastPt || haversineMeters(lastPt[0], lastPt[1], lat, lng) >= 0.9) {
+        trail.push([lat, lng]);
+        if (trail.length > 400) trail.shift();
+
+        const loopCoords = detectLoopClosure(trail);
+        if (loopCoords) {
+          const areaM2 = Math.round(polygonAreaM2(loopCoords));
+          const polyId = uuidv4();
+          db.prepare(
+            `INSERT INTO room_polygons (id, room_id, owner_id, coords_json, area_m2, captured_at)
+             VALUES (?, ?, ?, ?, ?, ?)`
+          ).run(polyId, cleanRoomId, userId, JSON.stringify(loopCoords), areaM2, now);
+
+          io.to(cleanRoomId).emit('polygon:captured', {
+            id: polyId,
+            owner_id: userId,
+            owner_name: user.username,
+            owner_color: user.color,
+            coords: loopCoords,
+            area_m2: areaM2,
+            captured_at: now,
+          });
+
+          // Reset trail to latest point after closing the loop
+          trail = [[lat, lng]];
+        }
+
+        db.prepare(
+          `INSERT INTO player_trails (room_id, user_id, coords_json, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(room_id, user_id) DO UPDATE SET coords_json = excluded.coords_json, updated_at = excluded.updated_at`
+        ).run(cleanRoomId, userId, JSON.stringify(trail), now);
+
+        io.to(cleanRoomId).emit('trail:update', {
+          userId,
+          username: user.username,
+          color: user.color,
+          coords: trail,
+        });
+      }
+    }
+
     io.to(cleanRoomId).emit('leaderboard:update', { players: getRoomLeaderboard(cleanRoomId) });
 
     // Territory capture logic

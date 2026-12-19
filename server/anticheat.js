@@ -1,5 +1,4 @@
-// Anti-cheat & physical movement verification engine
-// Grid cell size: ~0.00015 deg (~16.6m x 13m = ~215 m² per cell)
+// Anti-cheat, physical movement verification, and polygon loop-closure geometry
 export const CELL_SIZE_DEG = 0.00015;
 export const CELL_AREA_M2 = 215;
 
@@ -11,15 +10,6 @@ export function toCell(lat, lng) {
     latIdx,
     lngIdx,
   };
-}
-
-export function cellBounds(latIdx, lngIdx) {
-  const south = latIdx * CELL_SIZE_DEG;
-  const west = lngIdx * CELL_SIZE_DEG;
-  return [
-    [south, west],
-    [south + CELL_SIZE_DEG, west + CELL_SIZE_DEG],
-  ];
 }
 
 export function haversineMeters(lat1, lng1, lat2, lng2) {
@@ -34,12 +24,58 @@ export function haversineMeters(lat1, lng1, lat2, lng2) {
 }
 
 /**
+ * Computes approximate area in m² for a [lat, lng] polygon using local equirectangular projection + Shoelace.
+ */
+export function polygonAreaM2(coords) {
+  if (!coords || coords.length < 3) return 0;
+  const refLat = coords[0][0];
+  const mPerDegLat = 111320;
+  const mPerDegLng = 111320 * Math.cos((refLat * Math.PI) / 180);
+
+  let area = 0;
+  for (let i = 0; i < coords.length; i++) {
+    const j = (i + 1) % coords.length;
+    const xi = coords[i][1] * mPerDegLng;
+    const yi = coords[i][0] * mPerDegLat;
+    const xj = coords[j][1] * mPerDegLng;
+    const yj = coords[j][0] * mPerDegLat;
+    area += xi * yj - xj * yi;
+  }
+  return Math.abs(area) / 2;
+}
+
+function segmentsIntersect(a1, a2, b1, b2) {
+  const ccw = (p1, p2, p3) => (p3[0] - p1[0]) * (p2[1] - p1[1]) > (p2[0] - p1[0]) * (p3[1] - p1[1]);
+  return ccw(a1, b1, b2) !== ccw(a2, b1, b2) && ccw(a1, a2, b1) !== ccw(a1, a2, b2);
+}
+
+/**
+ * Detects if the latest point on `trail` closes a loop with an earlier part of `trail`.
+ * Returns the closed loop polygon coordinates or null.
+ */
+export function detectLoopClosure(trail) {
+  if (!trail || trail.length < 6) return null;
+  const lastIdx = trail.length - 1;
+  const latest = trail[lastIdx];
+  const prev = trail[lastIdx - 1];
+
+  // Check earlier points (skipping the last 4 points so adjacent jitter never triggers)
+  for (let i = 0; i <= lastIdx - 5; i++) {
+    const dist = haversineMeters(latest[0], latest[1], trail[i][0], trail[i][1]);
+    if (dist <= 9) {
+      const loop = trail.slice(i, lastIdx + 1);
+      if (polygonAreaM2(loop) >= 12) return loop;
+    }
+    if (i < lastIdx - 5 && segmentsIntersect(prev, latest, trail[i], trail[i + 1])) {
+      const loop = trail.slice(i + 1, lastIdx + 1);
+      if (polygonAreaM2(loop) >= 12) return loop;
+    }
+  }
+  return null;
+}
+
+/**
  * Validates whether a GPS + Motion update represents genuine physical walking.
- * Rejects:
- * 1. Poor GPS accuracy (> 40m)
- * 2. Teleportation / vehicle speed (> 10 m/s = 36 km/h)
- * 3. Stationary shaking (motionEnergy high, but GPS displacement < 2.5m)
- * 4. Pure GPS drift without walking motion (when motionSensorAvailable is true and cadence/variance is near 0)
  */
 export function validateMovement(prevState, nextPayload) {
   const { lat, lng, accuracy, timestamp, motion } = nextPayload;
@@ -48,20 +84,19 @@ export function validateMovement(prevState, nextPayload) {
     return { valid: false, reason: 'INVALID_COORDS' };
   }
 
-  if (accuracy != null && accuracy > 65) {
-    return { valid: false, reason: 'LOW_GPS_ACCURACY', detail: `Konum doğruluğu düşük (${Math.round(accuracy)}m) — bekleniyor` };
+  if (accuracy != null && accuracy > 75) {
+    return { valid: false, reason: 'LOW_GPS_ACCURACY', detail: `Konum doğruluğu düşük (${Math.round(accuracy)}m)` };
   }
 
   if (!prevState || prevState.lat == null || prevState.lng == null) {
-    return { valid: true, distance: 0, speed: 0, detectedSteps: 0, seq: motion?.seq };
+    return { valid: true, distance: 0, speed: 0, detectedSteps: motion?.detectedSteps || 0, sensorAvailable: Boolean(motion?.sensorAvailable), seq: motion?.seq };
   }
 
-  const dtSec = Math.max(0.5, (timestamp - prevState.timestamp) / 1000);
+  const dtSec = Math.max(0.4, (timestamp - prevState.timestamp) / 1000);
   const dist = haversineMeters(prevState.lat, prevState.lng, lat, lng);
   const speed = dist / dtSec;
 
-  // Teleport / GPS jump / vehicle check
-  if (speed > 10.5 && dist > 18) {
+  if (speed > 11.5 && dist > 20) {
     return {
       valid: false,
       reason: 'SPEED_VIOLATION',
@@ -69,32 +104,26 @@ export function validateMovement(prevState, nextPayload) {
     };
   }
 
-  // Reject duplicate/replayed motion packets
   if (motion?.seq != null && prevState?.lastSeq != null && motion.seq <= prevState.lastSeq) {
     return { valid: false, reason: 'DUPLICATE_PACKET', detail: 'Tekrarlanan sensör paketi reddedildi' };
   }
 
-  // Reject shaking, up-down pumping, table impact, sitting flicks, and jumping
   const detectedSteps = motion?.sensorAvailable ? (motion?.detectedSteps || 0) : 0;
   if (motion?.isShaking || motion?.isImpact) {
-    return { valid: false, reason: 'SHAKE_OR_IMPACT', detail: 'Telefon sallama/sarsma tespit edildi — adım sayılmadı!' };
+    return { valid: false, reason: 'SHAKE_OR_IMPACT', detail: 'Şiddetli telefon sallama tespit edildi!' };
   }
   if (motion?.isJumping) {
-    return { valid: false, reason: 'JUMP_DETECTED', detail: 'Zıplama tespit edildi — adım sayılmadı!' };
-  }
-
-  // Cross-check GPS displacement vs real sensor cadence
-  if (motion?.sensorAvailable && dist > 12 && detectedSteps === 0 && (motion?.stepVariance || 0) < 0.03) {
-    return { valid: false, reason: 'GPS_DRIFT_NO_MOTION', detail: 'GPS sıçraması adım sensörüyle doğrulanmadı' };
+    return { valid: false, reason: 'JUMP_DETECTED', detail: 'Zıplama tespit edildi!' };
   }
 
   if (dist < 0.3 && detectedSteps <= 0) {
     return { valid: false, reason: 'STATIONARY', detail: 'Sabit duruluyor' };
   }
 
+  // 1 step = 1 meter
   return {
     valid: true,
-    distance: dist >= 0.3 ? dist : detectedSteps * 0.7,
+    distance: Math.max(dist >= 0.3 ? dist : 0, detectedSteps * 1.0),
     speed,
     detectedSteps,
     sensorAvailable: Boolean(motion?.sensorAvailable),

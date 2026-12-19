@@ -59,6 +59,23 @@ db.exec(`
     PRIMARY KEY (room_id, cell_id)
   );
 
+  CREATE TABLE IF NOT EXISTS room_polygons (
+    id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    coords_json TEXT NOT NULL,
+    area_m2 REAL NOT NULL,
+    captured_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS player_trails (
+    room_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    coords_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (room_id, user_id)
+  );
+
   CREATE TABLE IF NOT EXISTS notifications (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
