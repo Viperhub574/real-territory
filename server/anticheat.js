@@ -69,9 +69,9 @@ export function validateMovement(prevState, nextPayload) {
     };
   }
 
-  // Must actually displace in real world (> 0.8m) to count as walking progress
-  if (dist < 0.8) {
-    return { valid: false, reason: 'STATIONARY', detail: 'Fiziksel yer değiştirme yok' };
+  // Must actually displace in real world (> 0.3m) to count as walking progress
+  if (dist < 0.3) {
+    return { valid: false, reason: 'STATIONARY', detail: 'Sabit duruluyor' };
   }
 
   // If device motion sensor is active, verify walking cadence (anti-drift, anti-shake, anti-impact)

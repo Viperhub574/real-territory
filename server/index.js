@@ -276,7 +276,9 @@ io.on('connection', (socket) => {
     const check = validateMovement(prevState, { lat, lng, accuracy, timestamp: now, motion });
 
     if (!check.valid) {
-      socket.emit('movement:rejected', { reason: check.reason, detail: check.detail });
+      if (check.reason !== 'STATIONARY') {
+        socket.emit('movement:rejected', { reason: check.reason, detail: check.detail });
+      }
       // Do not update moveStates on teleport/shake so they can't anchor a spoofed point
       return;
     }
