@@ -294,10 +294,42 @@ io.on('connection', (socket) => {
       return;
     }
 
+    // Anti-shake-in-place lock: require real GPS displacement (>= 1.5m) after every 4 sensor steps
+    let anchorLat = prevState?.anchorLat ?? lat;
+    let anchorLng = prevState?.anchorLng ?? lng;
+    let unconfirmedSteps = prevState?.unconfirmedSteps ?? 0;
+
+    const anchorDist = prevState?.anchorLat != null
+      ? Math.hypot((lat - anchorLat) * 111320, (lng - anchorLng) * 111320 * Math.cos((lat * Math.PI) / 180))
+      : 0;
+
+    if (anchorDist >= 1.5) {
+      anchorLat = lat;
+      anchorLng = lng;
+      unconfirmedSteps = 0;
+    } else if (check.detectedSteps > 0) {
+      unconfirmedSteps += check.detectedSteps;
+      if (unconfirmedSteps > 4) {
+        socket.emit('movement:rejected', {
+          reason: 'STATIONARY_SHAKE',
+          detail: 'Yerinde sallama engellendi — adım sayılması için GPS hareketi gerekli!',
+        });
+        return;
+      }
+    }
+
     const rp = db.prepare('SELECT eliminated FROM room_players WHERE room_id = ? AND user_id = ?').get(cleanRoomId, userId);
     if (rp?.eliminated) return;
 
-    moveStates.set(stateKey, { lat, lng, timestamp: now, lastSeq: check.seq ?? prevState?.lastSeq });
+    moveStates.set(stateKey, {
+      lat,
+      lng,
+      timestamp: now,
+      lastSeq: check.seq ?? prevState?.lastSeq,
+      anchorLat,
+      anchorLng,
+      unconfirmedSteps,
+    });
     const distMeters = check.distance || 0;
     // Never fabricate/estimate steps when device motion sensors are unavailable
     const addedSteps = check.sensorAvailable ? (check.detectedSteps || 0) : 0;

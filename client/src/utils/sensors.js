@@ -62,17 +62,20 @@ export function sendOSNotification(title, body) {
 }
 
 /**
- * Accelerometer + Gyroscope fusion tracker.
- * Rejects shaking, up/down pumping, table vibration, sitting wrist-flicks, and jumping.
+ * Strict Accelerometer + Gyroscope walking detector.
+ * Rejects shaking, rapid reversals, up/down pumping, table impact, sitting wrist-flicks, and jumping.
  * Never fabricates or estimates steps on unsupported devices.
  */
 export function createMotionTracker(onStepCallback) {
   let sensorAvailable = false;
   const accSamples = [];
   const gyroSamples = [];
+  const peakTimestamps = [];
+  let prevMag = null;
   let isShaking = false;
   let isImpact = false;
   let isJumping = false;
+  let shakeCooldownUntil = 0;
   let pendingSteps = 0;
   let lastStepAt = 0;
   let wasAboveThreshold = false;
@@ -83,7 +86,11 @@ export function createMotionTracker(onStepCallback) {
     if (!acc || (acc.x == null && acc.y == null && acc.z == null)) return;
     sensorAvailable = true;
 
+    const now = Date.now();
     const mag = Math.sqrt((acc.x || 0) ** 2 + (acc.y || 0) ** 2 + (acc.z || 0) ** 2);
+    const jerk = prevMag != null ? Math.abs(mag - prevMag) : 0;
+    prevMag = mag;
+
     accSamples.push(mag);
     if (accSamples.length > 30) accSamples.shift();
 
@@ -94,31 +101,53 @@ export function createMotionTracker(onStepCallback) {
     gyroSamples.push(gyroMag);
     if (gyroSamples.length > 30) gyroSamples.shift();
 
+    // Track upward crossings to catch rapid shaking (> 3 oscillations/sec)
+    if (mag > 11.4 && !wasAboveThreshold) {
+      peakTimestamps.push(now);
+      while (peakTimestamps.length > 0 && now - peakTimestamps[0] > 1000) {
+        peakTimestamps.shift();
+      }
+    }
+
     // Anti-cheat classifications:
-    // 1. Shaking / rapid up-down pumping: >= 5 samples > 29 m/s^2 OR rapid gyro flicking > 260 deg/s
-    const highAccCount = accSamples.filter((v) => v > 29).length;
-    const highGyroCount = gyroSamples.filter((v) => v > 260).length;
-    isShaking = highAccCount >= 5 || highGyroCount >= 5;
+    // 1. Impact (table/floor slam)
+    isImpact = mag > 32;
 
-    // 2. Table/floor slam impact
-    isImpact = mag > 40;
-
-    // 3. Jump detection: high vertical spike (> 26 m/s^2) combined with free-fall (< 6.2 m/s^2)
-    const hasFreeFall = accSamples.some((v) => v < 6.2);
-    const hasJumpPeak = accSamples.some((v) => v > 26);
+    // 2. Jump (free fall + high rebound)
+    const hasFreeFall = accSamples.some((v) => v < 6.4);
+    const hasJumpPeak = accSamples.some((v) => v > 23);
     isJumping = hasFreeFall && hasJumpPeak;
 
-    // 4. Genuine walking step cadence (340ms - 1200ms between steps, 11.4 - 25 m/s^2, low-moderate gyro)
-    const now = Date.now();
-    if (!isShaking && !isImpact && !isJumping && gyroMag < 240) {
-      if (mag > 11.4 && mag < 25 && !wasAboveThreshold && now - lastStepAt > 340) {
+    // 3. Shaking / up-down pumping / wrist flicking:
+    //    - sharp jerk (> 6.5 m/s^2 between samples)
+    //    - rapid oscillation (>= 3 peaks inside 1 second)
+    //    - high acceleration (> 21.5 m/s^2) or deep downstroke (< 7.2 m/s^2)
+    //    - high wrist rotation (gyro > 110 deg/s)
+    const rapidOscillation = peakTimestamps.length >= 3;
+    const highAccOrDrop = mag > 21.5 || mag < 7.2;
+    const highGyro = gyroMag > 110;
+    const highJerk = jerk > 6.5;
+
+    if (rapidOscillation || highAccOrDrop || highGyro || highJerk || isImpact || isJumping) {
+      isShaking = true;
+      pendingSteps = 0; // discard any unsubmitted buffered shake steps
+      shakeCooldownUntil = now + 2200;
+    } else if (now > shakeCooldownUntil) {
+      isShaking = false;
+    }
+
+    // 4. Genuine steady walking step band (11.3 - 18.5 m/s^2, min 430ms apart)
+    if (now > shakeCooldownUntil && !isShaking && !isImpact && !isJumping) {
+      if (mag > 11.3 && mag < 18.5 && !wasAboveThreshold && now - lastStepAt > 430) {
         pendingSteps += 1;
         lastStepAt = now;
         wasAboveThreshold = true;
         if (onStepCallback) onStepCallback();
-      } else if (mag < 10.5) {
+      } else if (mag < 10.4) {
         wasAboveThreshold = false;
       }
+    } else if (mag < 10.4) {
+      wasAboveThreshold = false;
     }
   };
 
@@ -142,13 +171,13 @@ export function createMotionTracker(onStepCallback) {
       const mean = accSamples.reduce((a, b) => a + b, 0) / accSamples.length;
       const variance = accSamples.reduce((a, b) => a + (b - mean) ** 2, 0) / accSamples.length;
       const gyroAvg = gyroSamples.reduce((a, b) => a + b, 0) / Math.max(1, gyroSamples.length);
-      const detectedSteps = pendingSteps;
+      const detectedSteps = Date.now() > shakeCooldownUntil ? pendingSteps : 0;
       pendingSteps = 0;
       return {
         sensorAvailable: true,
         stepVariance: variance,
         gyroAvg,
-        isShaking,
+        isShaking: isShaking || Date.now() <= shakeCooldownUntil,
         isImpact,
         isJumping,
         detectedSteps,
