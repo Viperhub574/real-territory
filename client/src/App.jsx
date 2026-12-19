@@ -1253,8 +1253,10 @@ export default function App() {
         {sensorSupported && !isSpectator && (
           <div
             className={`pointer-events-auto backdrop-blur-xl border rounded-2xl px-3 py-2 flex items-center gap-2.5 shadow-xl transition-colors ${
-              phoneMotion.state === 'VIOLENT'
+              phoneMotion.state === 'DELIBERATE'
                 ? 'bg-red-950/90 border-red-500/70 text-red-200'
+                : phoneMotion.state === 'ACCIDENTAL'
+                ? 'bg-amber-950/85 border-amber-500/60 text-amber-200'
                 : phoneMotion.state === 'STEADY_WALK'
                 ? 'bg-emerald-950/85 border-emerald-500/60 text-emerald-200'
                 : 'bg-slate-900/85 border-slate-700/80 text-slate-300'
@@ -1263,8 +1265,10 @@ export default function App() {
             <div className="w-9 h-11 flex items-center justify-center perspective-[200px]">
               <div
                 className={`w-6 h-10 rounded-md border-2 flex flex-col items-center justify-between p-1 transition-transform duration-75 ${
-                  phoneMotion.state === 'VIOLENT'
+                  phoneMotion.state === 'DELIBERATE'
                     ? 'border-red-400 bg-red-500/30 shadow-[0_0_12px_rgba(248,113,113,0.8)]'
+                    : phoneMotion.state === 'ACCIDENTAL'
+                    ? 'border-amber-400 bg-amber-500/25 shadow-[0_0_10px_rgba(251,191,36,0.6)]'
                     : phoneMotion.state === 'STEADY_WALK'
                     ? 'border-emerald-400 bg-emerald-500/25 shadow-[0_0_10px_rgba(52,211,153,0.6)]'
                     : 'border-slate-400 bg-slate-800'
@@ -1277,22 +1281,30 @@ export default function App() {
                 <span className="w-1.5 h-1.5 rounded-full bg-current" />
               </div>
             </div>
-            <div className="min-w-[105px]">
+            <div className="min-w-[115px]">
               <div className="text-[10px] font-black tracking-wide uppercase">
-                {phoneMotion.state === 'VIOLENT'
-                  ? 'TELEFON OYNATILDI!'
+                {phoneMotion.state === 'DELIBERATE'
+                  ? 'BİLEREK SALLAMA! ✕'
+                  : phoneMotion.state === 'ACCIDENTAL'
+                  ? 'HAFİF OYNAMA (NORMAL)'
                   : phoneMotion.state === 'STEADY_WALK'
                   ? 'SABİT YÜRÜYÜŞ ✓'
                   : 'TELEFON SABİT'}
               </div>
               <div className="text-[9px] opacity-80">
-                {phoneMotion.state === 'VIOLENT' ? 'Sayım Durduruldu' : `Yoğunluk: %${phoneMotion.intensity}`}
+                {phoneMotion.state === 'DELIBERATE'
+                  ? 'Sayım Durduruldu'
+                  : phoneMotion.state === 'ACCIDENTAL'
+                  ? 'Yanlışlıkla oynama — devam!'
+                  : `Yoğunluk: %${phoneMotion.intensity}`}
               </div>
               <div className="h-1 w-full bg-slate-950/80 rounded-full overflow-hidden mt-1">
                 <div
                   className={`h-full transition-all duration-75 ${
-                    phoneMotion.state === 'VIOLENT'
+                    phoneMotion.state === 'DELIBERATE'
                       ? 'bg-red-400'
+                      : phoneMotion.state === 'ACCIDENTAL'
+                      ? 'bg-amber-400'
                       : phoneMotion.state === 'STEADY_WALK'
                       ? 'bg-emerald-400'
                       : 'bg-slate-400'

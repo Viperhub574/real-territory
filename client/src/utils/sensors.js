@@ -1,4 +1,4 @@
-// Real-world Accelerometer + Gyroscope + Orientation live visualizer & step engine
+// Real-world Accelerometer + Gyroscope + Orientation: Accidental vs Deliberate Motion Classifier
 
 export function playAlarmSiren() {
   try {
@@ -65,9 +65,10 @@ export function sendOSNotification(title, body) {
 }
 
 /**
- * Live Phone Motion + Steady-Walking Step Detector.
- * - Counts steps ONLY when phone orientation & rotation stay genuinely steady while walking.
- * - Rejects both violent shaking AND slow hand movement/tilting/rocking.
+ * Accidental vs Deliberate Motion Classifier:
+ * - Single brief tilt/bump while walking = ACCIDENTAL -> ignored without locking out walking!
+ * - Repeated back-and-forth tilting, high-frequency oscillation, or sustained gyro spin
+ *   (>= 3 suspicious events in 2.5s) = DELIBERATE -> blocks step counting!
  */
 export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
   let sensorAvailable = false;
@@ -77,14 +78,17 @@ export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
   const dynSamples = [];
   const gyroSamples = [];
   const peakTimestamps = [];
+  const suspiciousEvents = []; // timestamps of anomalous tilts/spins in last 2.5s
 
-  let isShaking = false;
+  let isDeliberate = false;
   let isImpact = false;
   let isJumping = false;
-  let phoneMovedCooldownUntil = 0;
+  let deliberateCooldownUntil = 0;
+  let accidentalUntil = 0;
+  let lastSuspiciousAt = 0;
+
   let pendingSteps = 0;
   let lastStepAt = 0;
-  let consecutiveStrides = 0;
   let inStride = false;
   let wasAboveShakePeak = false;
   let packetSeq = 0;
@@ -93,11 +97,30 @@ export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
   let tiltY = 0;
   let baseTiltX = null;
   let baseTiltY = null;
+  let prevBetaSign = 0;
   let lastUiUpdateAt = 0;
+
+  const recordSuspicious = (now) => {
+    // Debounce single physical gesture to 350ms so 1 accidental hand adjustment only logs 1 event
+    if (now - lastSuspiciousAt < 350) return;
+    lastSuspiciousAt = now;
+    accidentalUntil = now + 700;
+    suspiciousEvents.push(now);
+    while (suspiciousEvents.length > 0 && now - suspiciousEvents[0] > 2500) {
+      suspiciousEvents.shift();
+    }
+    // >= 3 separate anomalous tilts/shakes inside 2.5 seconds = DELIBERATE cheating
+    if (suspiciousEvents.length >= 3) {
+      isDeliberate = true;
+      pendingSteps = 0;
+      deliberateCooldownUntil = now + 2000;
+    }
+  };
 
   const onOrientation = (e) => {
     if (e.beta == null && e.gamma == null) return;
     sensorAvailable = true;
+    const now = Date.now();
     const rawX = e.beta || 0;
     const rawY = e.gamma || 0;
     tiltX = Math.max(-35, Math.min(35, rawX - 45));
@@ -107,15 +130,18 @@ export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
       baseTiltX = rawX;
       baseTiltY = rawY;
     } else {
-      const deltaTilt = Math.max(Math.abs(rawX - baseTiltX), Math.abs(rawY - baseTiltY));
-      baseTiltX = baseTiltX * 0.9 + rawX * 0.1;
-      baseTiltY = baseTiltY * 0.9 + rawY * 0.1;
+      const diffX = rawX - baseTiltX;
+      const diffY = rawY - baseTiltY;
+      const deltaTilt = Math.max(Math.abs(diffX), Math.abs(diffY));
+      baseTiltX = baseTiltX * 0.92 + rawX * 0.08;
+      baseTiltY = baseTiltY * 0.92 + rawY * 0.08;
 
-      // Allow natural walking hand micro-tilt (< 18 deg); block deliberate wrist flipping/tilting (> 18 deg)
-      if (deltaTilt > 18) {
-        pendingSteps = 0;
-        phoneMovedCooldownUntil = Date.now() + 800;
+      const sign = Math.abs(diffX) > 7 ? Math.sign(diffX) : prevBetaSign;
+      // Back-and-forth tilt reversal or large intentional flip (> 14 deg)
+      if ((sign !== 0 && prevBetaSign !== 0 && sign !== prevBetaSign && deltaTilt > 9) || deltaTilt > 18) {
+        recordSuspicious(now);
       }
+      if (Math.abs(diffX) > 7) prevBetaSign = sign;
     }
   };
 
@@ -147,9 +173,9 @@ export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
     if (gyroSamples.length > 25) gyroSamples.shift();
 
     const gyroAvg = gyroSamples.reduce((a, b) => a + b, 0) / gyroSamples.length;
-    const highDynCount = dynSamples.filter((v) => v > 9.5).length;
+    const highDynCount = dynSamples.filter((v) => v > 11.0).length;
 
-    if (smoothDyn > 1.8 && !wasAboveShakePeak) {
+    if (smoothDyn > 2.0 && !wasAboveShakePeak) {
       wasAboveShakePeak = true;
       peakTimestamps.push(now);
       while (peakTimestamps.length > 0 && now - peakTimestamps[0] > 1000) {
@@ -159,32 +185,37 @@ export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
       wasAboveShakePeak = false;
     }
 
-    isImpact = Math.abs(dyn) > 22;
-    const freeFallSamples = accSamples.filter((v) => v < 5.5).length;
-    const reboundSamples = accSamples.filter((v) => v > 21).length;
+    isImpact = Math.abs(dyn) > 24;
+    const freeFallSamples = accSamples.filter((v) => v < 5.2).length;
+    const reboundSamples = accSamples.filter((v) => v > 23).length;
     isJumping = freeFallSamples >= 2 && reboundSamples >= 1;
 
-    // Balanced anti-shake: allows natural walking hand sway while blocking deliberate shaking/waving
-    const rapidShake = peakTimestamps.length >= 4;
-    const violentOrWaving = highDynCount >= 3 || gyroAvg > 48 || gyroMag > 85;
-
-    if (rapidShake || violentOrWaving || isImpact || isJumping) {
-      isShaking = true;
-      pendingSteps = 0;
-      phoneMovedCooldownUntil = now + 800;
-    } else if (now > phoneMovedCooldownUntil) {
-      isShaking = false;
+    // Single brief gyro twist (> 85 deg/s) logs 1 suspicious event (accidental = no lockout);
+    // Repeated twists / rapid shaking (>= 4 peaks/sec) / sustained high force = DELIBERATE!
+    if (gyroMag > 85) {
+      recordSuspicious(now);
     }
 
-    const phoneMovingNow = isShaking || now <= phoneMovedCooldownUntil;
+    const rapidShake = peakTimestamps.length >= 4;
+    const violentBurst = highDynCount >= 4 || gyroAvg > 65;
 
-    // Count every steady-hand walking step cleanly (min 380ms apart)
-    if (!phoneMovingNow && !isImpact && !isJumping) {
-      if (smoothDyn > 0.78 && smoothDyn < 8.0 && !inStride && now - lastStepAt >= 380) {
+    if (rapidShake || violentBurst || isImpact || isJumping) {
+      isDeliberate = true;
+      pendingSteps = 0;
+      deliberateCooldownUntil = now + 2000;
+    } else if (now > deliberateCooldownUntil) {
+      isDeliberate = false;
+    }
+
+    const blockedByCheat = isDeliberate || now <= deliberateCooldownUntil;
+
+    // Walking step detection: accidental single movement does NOT block walking!
+    if (!blockedByCheat && !isImpact && !isJumping) {
+      // Ignore the single exact sample if a sharp gyro spike (> 100) is occurring right at this millisecond
+      if (gyroMag <= 100 && smoothDyn > 0.78 && smoothDyn < 8.5 && !inStride && now - lastStepAt >= 380) {
         inStride = true;
-        consecutiveStrides += 1;
-        lastStepAt = now;
         pendingSteps += 1;
+        lastStepAt = now;
         if (onStepCallback) onStepCallback();
       } else if (smoothDyn < -0.25) {
         inStride = false;
@@ -193,12 +224,14 @@ export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
       inStride = false;
     }
 
-    // Emit live phone motion telemetry to UI at ~15fps
+    // Emit live telemetry to UI at ~15fps
     if (onLiveMotionCallback && now - lastUiUpdateAt >= 65) {
       lastUiUpdateAt = now;
       const intensity = Math.min(100, Math.round((Math.abs(smoothDyn) * 8) + (gyroMag * 0.5)));
-      const state = phoneMovingNow
-        ? 'VIOLENT'
+      const state = blockedByCheat
+        ? 'DELIBERATE'
+        : now <= accidentalUntil
+        ? 'ACCIDENTAL'
         : now - lastStepAt < 1400
         ? 'STEADY_WALK'
         : 'IDLE';
@@ -234,13 +267,13 @@ export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
       const mean = accSamples.reduce((a, b) => a + b, 0) / accSamples.length;
       const variance = accSamples.reduce((a, b) => a + (b - mean) ** 2, 0) / accSamples.length;
       const gyroAvg = gyroSamples.reduce((a, b) => a + b, 0) / Math.max(1, gyroSamples.length);
-      const detectedSteps = Date.now() > phoneMovedCooldownUntil ? pendingSteps : 0;
+      const detectedSteps = Date.now() > deliberateCooldownUntil ? pendingSteps : 0;
       pendingSteps = 0;
       return {
         sensorAvailable: true,
         stepVariance: variance,
         gyroAvg,
-        isShaking: isShaking || Date.now() <= phoneMovedCooldownUntil,
+        isShaking: isDeliberate || Date.now() <= deliberateCooldownUntil,
         isImpact,
         isJumping,
         detectedSteps,
