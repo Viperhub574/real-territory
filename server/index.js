@@ -1,0 +1,402 @@
+import express from 'express';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import cors from 'cors';
+import { Server } from 'socket.io';
+import { v4 as uuidv4 } from 'uuid';
+import db from './db.js';
+import { CELL_AREA_M2, toCell, validateMovement } from './anticheat.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const app = express();
+app.use(cors());
+app.use(express.json());
+app.use(express.static(path.join(__dirname, '../client/dist')));
+
+const server = http.createServer(app);
+const io = new Server(server, {
+  cors: { origin: '*', methods: ['GET', 'POST'] },
+});
+
+// In-memory active socket mapping: userId -> Set<socketId>
+const userSockets = new Map();
+// In-memory last movement state: `${roomId}:${userId}` -> { lat, lng, timestamp }
+const moveStates = new Map();
+
+const PALETTE = ['#00F5D4', '#FF3366', '#FFD166', '#9B5DE5', '#3A86FF', '#FB5607', '#06D6A0', '#F15BB5'];
+
+function getRoomLeaderboard(roomId) {
+  const rows = db
+    .prepare(
+      `SELECT u.id, u.username, u.color, rp.online, rp.ready, rp.eliminated, rp.steps, rp.meters,
+              rp.last_lat, rp.last_lng, rp.last_move_at,
+              COUNT(t.cell_id) AS cell_count,
+              MAX(t.captured_at) AS last_capture
+       FROM room_players rp
+       JOIN users u ON u.id = rp.user_id
+       LEFT JOIN territories t ON t.room_id = rp.room_id AND t.owner_id = u.id
+       WHERE rp.room_id = ?
+       GROUP BY u.id
+       ORDER BY rp.eliminated ASC, cell_count DESC, rp.meters DESC, u.username ASC`
+    )
+    .all(roomId);
+
+  return rows.map((r) => ({
+    ...r,
+    area_m2: r.cell_count * CELL_AREA_M2,
+    meters: Math.round(r.meters || 0),
+    steps: r.steps || 0,
+  }));
+}
+
+function getRoomTerritories(roomId) {
+  return db
+    .prepare(
+      `SELECT t.cell_id, t.lat_idx, t.lng_idx, t.owner_id, t.captured_at, u.username AS owner_name, u.color AS owner_color
+       FROM territories t
+       JOIN users u ON u.id = t.owner_id
+       WHERE t.room_id = ?`
+    )
+    .all(roomId);
+}
+
+// REST: Auth / Profile
+app.post('/api/auth', (req, res) => {
+  const { username, color } = req.body;
+  if (!username || !username.trim()) {
+    return res.status(400).json({ error: 'Kullanıcı adı gerekli' });
+  }
+  const cleanName = username.trim().slice(0, 20);
+  const existing = db.prepare('SELECT * FROM users WHERE username = ?').get(cleanName);
+  if (existing) {
+    if (color) {
+      db.prepare('UPDATE users SET color = ? WHERE id = ?').run(color, existing.id);
+      existing.color = color;
+    }
+    return res.json({ user: existing });
+  }
+  const user = {
+    id: uuidv4(),
+    username: cleanName,
+    color: color || '#00F5D4',
+    total_area_m2: 0,
+    created_at: Date.now(),
+  };
+  db.prepare('INSERT INTO users (id, username, color, total_area_m2, created_at) VALUES (?, ?, ?, ?, ?)').run(
+    user.id,
+    user.username,
+    user.color,
+    user.total_area_m2,
+    user.created_at
+  );
+  res.json({ user });
+});
+
+// REST: List public rooms
+app.get('/api/rooms', (req, res) => {
+  const rooms = db
+    .prepare(
+      `SELECT r.*, u.username AS host_name,
+              (SELECT COUNT(*) FROM room_players rp WHERE rp.room_id = r.id) AS player_count
+       FROM rooms r
+       JOIN users u ON u.id = r.host_id
+       WHERE r.is_public = 1
+       ORDER BY r.created_at DESC
+       LIMIT 30`
+    )
+    .all();
+  res.json({ rooms });
+});
+
+// REST: Create room
+app.post('/api/rooms', (req, res) => {
+  const { customId, name, title, wagerTitle, mode, maxPlayers, isPublic, hostId } = req.body;
+  if (!name || !hostId) {
+    return res.status(400).json({ error: 'Oda adı ve kurucu bilgisi gerekli' });
+  }
+  const roomId = (customId && customId.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '')) ||
+    Math.random().toString(36).substring(2, 8).toUpperCase();
+
+  const exists = db.prepare('SELECT id FROM rooms WHERE id = ?').get(roomId);
+  if (exists) {
+    return res.status(409).json({ error: 'Bu Oda ID zaten kullanılıyor' });
+  }
+
+  const roomMode = mode === 'vs' ? 'vs' : 'territory';
+  const room = {
+    id: roomId,
+    name: name.trim().slice(0, 40),
+    title: (title || name).trim().slice(0, 60),
+    wager_title: (wagerTitle || '').trim().slice(0, 100),
+    mode: roomMode,
+    max_players: roomMode === 'vs' ? Math.min(5, Math.max(1, Number(maxPlayers) || 5)) : Math.min(50, Math.max(2, Number(maxPlayers) || 10)),
+    is_public: isPublic === false ? 0 : 1,
+    host_id: hostId,
+    status: 'waiting',
+    created_at: Date.now(),
+  };
+
+  db.prepare(
+    `INSERT INTO rooms (id, name, title, wager_title, mode, max_players, is_public, host_id, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    room.id,
+    room.name,
+    room.title,
+    room.wager_title,
+    room.mode,
+    room.max_players,
+    room.is_public,
+    room.host_id,
+    room.status,
+    room.created_at
+  );
+
+  db.prepare('INSERT OR IGNORE INTO room_players (room_id, user_id, ready, online) VALUES (?, ?, 1, 1)').run(
+    room.id,
+    hostId
+  );
+
+  res.json({ room });
+});
+
+// REST: Get room details
+app.get('/api/rooms/:id', (req, res) => {
+  const roomId = req.params.id.toUpperCase();
+  const room = db.prepare('SELECT * FROM rooms WHERE id = ?').get(roomId);
+  if (!room) return res.status(404).json({ error: 'Oda bulunamadı' });
+  const players = getRoomLeaderboard(roomId);
+  const territories = getRoomTerritories(roomId);
+  res.json({ room, players, territories });
+});
+
+// REST: Unread notifications for user
+app.get('/api/notifications/:userId', (req, res) => {
+  const list = db
+    .prepare('SELECT * FROM notifications WHERE user_id = ? AND read = 0 ORDER BY created_at DESC LIMIT 20')
+    .all(req.params.userId);
+  res.json({ notifications: list });
+});
+
+app.post('/api/notifications/:userId/read', (req, res) => {
+  db.prepare('UPDATE notifications SET read = 1 WHERE user_id = ?').run(req.params.userId);
+  res.json({ ok: true });
+});
+
+// Socket.IO Real-time Engine
+io.on('connection', (socket) => {
+  let currentUserId = null;
+  let currentRoomId = null;
+
+  socket.on('user:register', ({ userId }) => {
+    currentUserId = userId;
+    if (!userSockets.has(userId)) userSockets.set(userId, new Set());
+    userSockets.get(userId).add(socket.id);
+  });
+
+  socket.on('room:join', ({ roomId, userId }) => {
+    const cleanRoomId = roomId.toUpperCase();
+    const room = db.prepare('SELECT * FROM rooms WHERE id = ?').get(cleanRoomId);
+    if (!room) {
+      return socket.emit('error:msg', { message: 'Oda bulunamadı' });
+    }
+
+    const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM room_players WHERE room_id = ?').get(cleanRoomId);
+    const alreadyIn = db
+      .prepare('SELECT 1 FROM room_players WHERE room_id = ? AND user_id = ?')
+      .get(cleanRoomId, userId);
+
+    if (!alreadyIn && countRow.cnt >= room.max_players) {
+      return socket.emit('error:msg', { message: 'Oda dolu!' });
+    }
+
+    currentRoomId = cleanRoomId;
+    currentUserId = userId;
+    socket.join(cleanRoomId);
+
+    // Ensure unique color in this room
+    const userRow = db.prepare('SELECT color FROM users WHERE id = ?').get(userId);
+    const usedColors = db
+      .prepare('SELECT u.color FROM room_players rp JOIN users u ON u.id = rp.user_id WHERE rp.room_id = ? AND rp.user_id != ?')
+      .all(cleanRoomId, userId)
+      .map((r) => r.color);
+    if (userRow && usedColors.includes(userRow.color)) {
+      const freeColor = PALETTE.find((c) => !usedColors.includes(c)) || PALETTE[0];
+      db.prepare('UPDATE users SET color = ? WHERE id = ?').run(freeColor, userId);
+    }
+
+    db.prepare(
+      `INSERT INTO room_players (room_id, user_id, ready, online, last_seen)
+       VALUES (?, ?, 0, 1, ?)
+       ON CONFLICT(room_id, user_id) DO UPDATE SET online = 1, last_seen = excluded.last_seen`
+    ).run(cleanRoomId, userId, Date.now());
+
+    const players = getRoomLeaderboard(cleanRoomId);
+    const territories = getRoomTerritories(cleanRoomId);
+    socket.emit('room:state', { room, players, territories });
+    io.to(cleanRoomId).emit('leaderboard:update', { players });
+  });
+
+  socket.on('room:ready', ({ roomId, userId, ready }) => {
+    const cleanRoomId = roomId.toUpperCase();
+    db.prepare('UPDATE room_players SET ready = ? WHERE room_id = ? AND user_id = ?').run(
+      ready ? 1 : 0,
+      cleanRoomId,
+      userId
+    );
+    io.to(cleanRoomId).emit('leaderboard:update', { players: getRoomLeaderboard(cleanRoomId) });
+  });
+
+  socket.on('game:start', ({ roomId, userId }) => {
+    const cleanRoomId = roomId.toUpperCase();
+    const room = db.prepare('SELECT * FROM rooms WHERE id = ?').get(cleanRoomId);
+    if (!room || room.host_id !== userId) return;
+
+    db.prepare("UPDATE rooms SET status = 'countdown' WHERE id = ?").run(cleanRoomId);
+    io.to(cleanRoomId).emit('game:countdown', { seconds: 3 });
+
+    setTimeout(() => {
+      const now = Date.now();
+      db.prepare("UPDATE rooms SET status = 'active' WHERE id = ?").run(cleanRoomId);
+      db.prepare('UPDATE room_players SET last_move_at = ?, eliminated = 0 WHERE room_id = ?').run(now, cleanRoomId);
+      io.to(cleanRoomId).emit('game:started', { startedAt: now });
+    }, 3500);
+  });
+
+  socket.on('player:move', ({ roomId, userId, lat, lng, accuracy, motion }) => {
+    const cleanRoomId = roomId.toUpperCase();
+    const room = db.prepare('SELECT status FROM rooms WHERE id = ?').get(cleanRoomId);
+    if (!room || room.status !== 'active') return;
+
+    const stateKey = `${cleanRoomId}:${userId}`;
+    const prevState = moveStates.get(stateKey);
+    const now = Date.now();
+
+    const check = validateMovement(prevState, { lat, lng, accuracy, timestamp: now, motion });
+
+    if (!check.valid) {
+      socket.emit('movement:rejected', { reason: check.reason, detail: check.detail });
+      // Do not update moveStates on teleport/shake so they can't anchor a spoofed point
+      return;
+    }
+
+    const rp = db.prepare('SELECT eliminated FROM room_players WHERE room_id = ? AND user_id = ?').get(cleanRoomId, userId);
+    if (rp?.eliminated) return;
+
+    moveStates.set(stateKey, { lat, lng, timestamp: now });
+    const distMeters = check.distance || 0;
+    const addedSteps = Math.round(distMeters / 0.75);
+    db.prepare(
+      `UPDATE room_players
+       SET last_lat = ?, last_lng = ?, last_seen = ?, last_move_at = ?,
+           meters = COALESCE(meters, 0) + ?, steps = COALESCE(steps, 0) + ?
+       WHERE room_id = ? AND user_id = ?`
+    ).run(lat, lng, now, now, distMeters, addedSteps, cleanRoomId, userId);
+
+    const user = db.prepare('SELECT id, username, color FROM users WHERE id = ?').get(userId);
+    if (!user) return;
+
+    // Broadcast live position
+    io.to(cleanRoomId).emit('player:position', {
+      userId,
+      username: user.username,
+      color: user.color,
+      lat,
+      lng,
+    });
+
+    // Territory capture logic
+    const { cellId, latIdx, lngIdx } = toCell(lat, lng);
+    const existingCell = db
+      .prepare('SELECT owner_id FROM territories WHERE room_id = ? AND cell_id = ?')
+      .get(cleanRoomId, cellId);
+
+    if (!existingCell || existingCell.owner_id !== userId) {
+      const previousOwnerId = existingCell ? existingCell.owner_id : null;
+
+      db.prepare(
+        `INSERT INTO territories (room_id, cell_id, lat_idx, lng_idx, owner_id, captured_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(room_id, cell_id) DO UPDATE SET owner_id = excluded.owner_id, captured_at = excluded.captured_at`
+      ).run(cleanRoomId, cellId, latIdx, lngIdx, userId, now);
+
+      io.to(cleanRoomId).emit('territory:captured', {
+        cell_id: cellId,
+        lat_idx: latIdx,
+        lng_idx: lngIdx,
+        owner_id: userId,
+        owner_name: user.username,
+        owner_color: user.color,
+        captured_at: now,
+        stolen_from: previousOwnerId,
+      });
+
+      // Update leaderboard
+      io.to(cleanRoomId).emit('leaderboard:update', { players: getRoomLeaderboard(cleanRoomId) });
+
+      // Trigger real-time alarm if stolen from another player (even if offline!)
+      if (previousOwnerId && previousOwnerId !== userId) {
+        const alertMsg = `ALARM! ${user.username} topraklarınızı ele geçiriyor! Acilen oyuna giriş yapın!`;
+        const notifId = uuidv4();
+        db.prepare(
+          `INSERT INTO notifications (id, user_id, room_id, type, message, attacker_name, read, created_at)
+           VALUES (?, ?, ?, 'TERRITORY_ATTACK', ?, ?, 0, ?)`
+        ).run(notifId, previousOwnerId, cleanRoomId, alertMsg, user.username, now);
+
+        const targetSockets = userSockets.get(previousOwnerId);
+        if (targetSockets) {
+          for (const sid of targetSockets) {
+            io.to(sid).emit('territory:under_attack', {
+              id: notifId,
+              roomId: cleanRoomId,
+              attackerName: user.username,
+              message: alertMsg,
+              timestamp: now,
+            });
+          }
+        }
+      }
+    }
+  });
+
+  socket.on('disconnect', () => {
+    if (currentUserId && userSockets.has(currentUserId)) {
+      userSockets.get(currentUserId).delete(socket.id);
+    }
+    if (currentRoomId && currentUserId) {
+      db.prepare('UPDATE room_players SET online = 0, last_seen = ? WHERE room_id = ? AND user_id = ?').run(
+        Date.now(),
+        currentRoomId,
+        currentUserId
+      );
+      io.to(currentRoomId).emit('leaderboard:update', { players: getRoomLeaderboard(currentRoomId) });
+    }
+  });
+});
+
+// VS Mode: eliminate players who stop walking for > 10 seconds
+setInterval(() => {
+  const cutoff = Date.now() - 10000;
+  const stale = db
+    .prepare(
+      `SELECT rp.room_id, rp.user_id, u.username
+       FROM room_players rp
+       JOIN rooms r ON r.id = rp.room_id
+       JOIN users u ON u.id = rp.user_id
+       WHERE r.mode = 'vs' AND r.status = 'active' AND rp.eliminated = 0
+         AND rp.last_move_at IS NOT NULL AND rp.last_move_at < ?`
+    )
+    .all(cutoff);
+
+  for (const row of stale) {
+    db.prepare('UPDATE room_players SET eliminated = 1 WHERE room_id = ? AND user_id = ?').run(row.room_id, row.user_id);
+    io.to(row.room_id).emit('player:eliminated', { userId: row.user_id, username: row.username });
+    io.to(row.room_id).emit('leaderboard:update', { players: getRoomLeaderboard(row.room_id) });
+  }
+}, 2000);
+
+const PORT = process.env.PORT || 3001;
+server.listen(PORT, () => {
+  console.log(`REAL TERRITORY server running on http://localhost:${PORT}`);
+});

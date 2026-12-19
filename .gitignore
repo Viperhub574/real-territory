@@ -1,0 +1,4 @@
+node_modules/
+server/real_territory.db*
+client/dist/
+.DS_Store

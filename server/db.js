@@ -1,0 +1,69 @@
+import { DatabaseSync } from 'node:sqlite';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const db = new DatabaseSync(path.join(__dirname, 'real_territory.db'));
+
+db.exec(`
+  PRAGMA journal_mode = WAL;
+
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    username TEXT UNIQUE NOT NULL,
+    color TEXT NOT NULL,
+    total_area_m2 REAL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS rooms (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    title TEXT NOT NULL,
+    wager_title TEXT DEFAULT '',
+    mode TEXT DEFAULT 'territory', -- territory | vs
+    max_players INTEGER DEFAULT 10,
+    is_public INTEGER DEFAULT 1,
+    host_id TEXT NOT NULL,
+    status TEXT DEFAULT 'waiting', -- waiting, countdown, active
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS room_players (
+    room_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    ready INTEGER DEFAULT 0,
+    online INTEGER DEFAULT 0,
+    eliminated INTEGER DEFAULT 0,
+    steps INTEGER DEFAULT 0,
+    meters REAL DEFAULT 0,
+    last_lat REAL,
+    last_lng REAL,
+    last_move_at INTEGER,
+    last_seen INTEGER,
+    PRIMARY KEY (room_id, user_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS territories (
+    room_id TEXT NOT NULL,
+    cell_id TEXT NOT NULL,
+    lat_idx INTEGER NOT NULL,
+    lng_idx INTEGER NOT NULL,
+    owner_id TEXT NOT NULL,
+    captured_at INTEGER NOT NULL,
+    PRIMARY KEY (room_id, cell_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS notifications (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    room_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    message TEXT NOT NULL,
+    attacker_name TEXT,
+    read INTEGER DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+`);
+
+export default db;
