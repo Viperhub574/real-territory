@@ -69,6 +69,9 @@ export function createMotionTracker() {
   const samples = [];
   let isShaking = false;
   let isImpact = false;
+  let pendingSteps = 0;
+  let lastStepAt = 0;
+  let wasAboveThreshold = false;
 
   const onMotion = (e) => {
     const acc = e.accelerationIncludingGravity || e.acceleration;
@@ -82,6 +85,18 @@ export function createMotionTracker() {
     // Sustained violent shaking: >= 6 samples above 32 m/s^2. Sharp table/floor impact: > 42 m/s^2.
     isShaking = samples.filter((v) => v > 32).length >= 6;
     isImpact = mag > 42;
+
+    // Rhythmic walking step peak detection (11.6 - 28 m/s^2, min 320ms apart, not shaking)
+    const now = Date.now();
+    if (!isShaking && !isImpact) {
+      if (mag > 11.6 && mag < 28 && !wasAboveThreshold && now - lastStepAt > 320) {
+        pendingSteps += 1;
+        lastStepAt = now;
+        wasAboveThreshold = true;
+      } else if (mag < 10.6) {
+        wasAboveThreshold = false;
+      }
+    }
   };
 
   window.addEventListener('devicemotion', onMotion);
@@ -89,11 +104,13 @@ export function createMotionTracker() {
   return {
     getStats() {
       if (!sensorAvailable || samples.length === 0) {
-        return { sensorAvailable: false, stepVariance: 0, isShaking: false, isImpact: false };
+        return { sensorAvailable: false, stepVariance: 0, isShaking: false, isImpact: false, detectedSteps: 0 };
       }
       const mean = samples.reduce((a, b) => a + b, 0) / samples.length;
       const variance = samples.reduce((a, b) => a + (b - mean) ** 2, 0) / samples.length;
-      return { sensorAvailable: true, stepVariance: variance, isShaking, isImpact };
+      const detectedSteps = pendingSteps;
+      pendingSteps = 0;
+      return { sensorAvailable: true, stepVariance: variance, isShaking, isImpact, detectedSteps };
     },
     destroy() {
       window.removeEventListener('devicemotion', onMotion);

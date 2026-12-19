@@ -249,7 +249,7 @@ export default function App() {
           mapRef.current.setView([latitude, longitude], 18);
           mapRef.current._rtCentered = true;
         }
-        setGpsStatus({ text: `GPS Aktif (±${Math.round(accuracy)}m)`, ok: accuracy <= 40 });
+        setGpsStatus({ text: `GPS Aktif (±${Math.round(accuracy)}m)`, ok: accuracy <= 100 });
 
         if (room.status === 'active') {
           socketRef.current?.emit('player:move', {
@@ -268,8 +268,25 @@ export default function App() {
       { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
     );
 
+    // 1.2s motion heartbeat so rhythmic walking steps count even if GPS holds position indoors
+    const stepTimer = setInterval(() => {
+      if (room.status !== 'active' || !myPosRef.current) return;
+      const stats = motionTracker.getStats();
+      if (stats.detectedSteps > 0 || stats.isShaking || stats.isImpact) {
+        socketRef.current?.emit('player:move', {
+          roomId: room.id,
+          userId: user.id,
+          lat: myPosRef.current[0],
+          lng: myPosRef.current[1],
+          accuracy: 20,
+          motion: stats,
+        });
+      }
+    }, 1200);
+
     return () => {
       navigator.geolocation.clearWatch(watchId);
+      clearInterval(stepTimer);
       motionTracker.destroy();
     };
   }, [screen, room?.id, room?.status, user?.id]);

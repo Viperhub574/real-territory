@@ -69,21 +69,14 @@ export function validateMovement(prevState, nextPayload) {
     };
   }
 
-  // Must actually displace in real world (> 0.3m) to count as walking progress
-  if (dist < 0.3) {
+  // Must either displace in real world (> 0.3m) OR register genuine rhythmic walking steps (not shaking/impact)
+  const detectedSteps = motion?.detectedSteps || 0;
+  if (motion?.isShaking || motion?.isImpact) {
+    return { valid: false, reason: 'SHAKE_OR_IMPACT', detail: 'Sallama veya yere vurma tespit edildi — geçersiz!' };
+  }
+  if (dist < 0.3 && detectedSteps <= 0) {
     return { valid: false, reason: 'STATIONARY', detail: 'Sabit duruluyor' };
   }
 
-  // If device motion sensor is active, verify walking cadence (anti-drift, anti-shake, anti-impact)
-  if (motion && motion.sensorAvailable) {
-    const { stepVariance = 0, isShaking = false, isImpact = false } = motion;
-    if (isShaking || isImpact) {
-      return { valid: false, reason: 'SHAKE_OR_IMPACT', detail: 'Sallama veya yere vurma tespit edildi — geçersiz!' };
-    }
-    if (stepVariance < 0.02 && dist > 8) {
-      return { valid: false, reason: 'GPS_DRIFT_NO_MOTION', detail: 'Adım sensörü hareketi doğrulamadı' };
-    }
-  }
-
-  return { valid: true, distance: dist, speed };
+  return { valid: true, distance: Math.max(dist, detectedSteps * 0.7), speed, detectedSteps };
 }
