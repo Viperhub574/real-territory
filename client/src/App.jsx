@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { createMotionTracker, playAlarmSiren, requestAllPermissions, requestNotificationPermission, sendOSNotification } from './utils/sensors';
 
-const SERVER_URL = import.meta.env.VITE_SERVER_URL || 'http://localhost:3001';
+const SERVER_URL = import.meta.env.VITE_SERVER_URL || window.location.origin;
 const CELL_SIZE_DEG = 0.00015;
 
 const COLORS = [
