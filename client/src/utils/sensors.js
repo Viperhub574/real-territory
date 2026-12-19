@@ -111,11 +111,10 @@ export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
       baseTiltX = baseTiltX * 0.9 + rawX * 0.1;
       baseTiltY = baseTiltY * 0.9 + rawY * 0.1;
 
-      // Even slow tilting/rocking of the phone in hand (> 6.5 deg shift) blocks step counting
-      if (deltaTilt > 6.5) {
+      // Allow natural walking hand micro-tilt (< 18 deg); block deliberate wrist flipping/tilting (> 18 deg)
+      if (deltaTilt > 18) {
         pendingSteps = 0;
-        consecutiveStrides = 0;
-        phoneMovedCooldownUntil = Date.now() + 1400;
+        phoneMovedCooldownUntil = Date.now() + 800;
       }
     }
   };
@@ -165,36 +164,28 @@ export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
     const reboundSamples = accSamples.filter((v) => v > 21).length;
     isJumping = freeFallSamples >= 2 && reboundSamples >= 1;
 
-    // Detect BOTH violent shaking AND slow hand rotation/movement (gyro > 32 deg/s)
+    // Balanced anti-shake: allows natural walking hand sway while blocking deliberate shaking/waving
     const rapidShake = peakTimestamps.length >= 4;
-    const slowOrFastPhoneMove = highDynCount >= 3 || gyroAvg > 25 || gyroMag > 34;
+    const violentOrWaving = highDynCount >= 3 || gyroAvg > 48 || gyroMag > 85;
 
-    if (rapidShake || slowOrFastPhoneMove || isImpact || isJumping) {
+    if (rapidShake || violentOrWaving || isImpact || isJumping) {
       isShaking = true;
       pendingSteps = 0;
-      consecutiveStrides = 0;
-      phoneMovedCooldownUntil = now + 1500;
+      phoneMovedCooldownUntil = now + 800;
     } else if (now > phoneMovedCooldownUntil) {
       isShaking = false;
     }
 
     const phoneMovingNow = isShaking || now <= phoneMovedCooldownUntil;
 
-    // Count steps ONLY when phone is genuinely steady (!phoneMovingNow) and walking rhythm continues (>= 2 consecutive strides)
+    // Count every steady-hand walking step cleanly (min 380ms apart)
     if (!phoneMovingNow && !isImpact && !isJumping) {
-      if (smoothDyn > 0.85 && smoothDyn < 7.5 && !inStride && now - lastStepAt >= 400) {
+      if (smoothDyn > 0.78 && smoothDyn < 8.0 && !inStride && now - lastStepAt >= 380) {
         inStride = true;
-        if (now - lastStepAt > 1200) {
-          consecutiveStrides = 1; // First isolated bounce: wait for a second rhythmic stride
-        } else {
-          consecutiveStrides += 1;
-        }
+        consecutiveStrides += 1;
         lastStepAt = now;
-
-        if (consecutiveStrides >= 2) {
-          pendingSteps += 1;
-          if (onStepCallback) onStepCallback();
-        }
+        pendingSteps += 1;
+        if (onStepCallback) onStepCallback();
       } else if (smoothDyn < -0.25) {
         inStride = false;
       }
@@ -205,10 +196,10 @@ export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
     // Emit live phone motion telemetry to UI at ~15fps
     if (onLiveMotionCallback && now - lastUiUpdateAt >= 65) {
       lastUiUpdateAt = now;
-      const intensity = Math.min(100, Math.round((Math.abs(smoothDyn) * 8) + (gyroMag * 0.7)));
+      const intensity = Math.min(100, Math.round((Math.abs(smoothDyn) * 8) + (gyroMag * 0.5)));
       const state = phoneMovingNow
         ? 'VIOLENT'
-        : now - lastStepAt < 1400 && consecutiveStrides >= 2
+        : now - lastStepAt < 1400
         ? 'STEADY_WALK'
         : 'IDLE';
       onLiveMotionCallback({

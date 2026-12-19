@@ -615,7 +615,7 @@ io.on('connection', (socket) => {
       unconfirmedSteps = 0;
     } else if (check.detectedSteps > 0 && accuracy != null && accuracy <= 35) {
       unconfirmedSteps += check.detectedSteps;
-      if (unconfirmedSteps > 4) {
+      if (unconfirmedSteps > 6) {
         socket.emit('movement:rejected', {
           reason: 'STATIONARY_SHAKE',
           detail: 'Yerinde kalındı — adım için GPS yer değişimi gerekli!',
