@@ -61,8 +61,8 @@ export default function App() {
     customId: '',
     title: '',
     wagerTitle: 'En çok toprağı kazanan 500 TL kazanır',
-    mode: 'territory',
-    maxPlayers: 10,
+    mode: 'vs',
+    maxPlayers: 5,
     isPublic: true,
   });
 
@@ -770,56 +770,18 @@ export default function App() {
             className="w-full bg-slate-950 border border-amber-500/40 rounded-2xl px-4 py-3 text-amber-300 focus:outline-none focus:border-amber-400"
           />
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={() => setCreateForm({ ...createForm, mode: 'territory', maxPlayers: 10 })}
-              className={`py-3.5 px-3 rounded-2xl border text-xs font-bold flex flex-col items-center gap-1 transition ${
-                createForm.mode === 'territory'
-                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300 shadow-lg shadow-emerald-500/10'
-                  : 'bg-slate-950 border-slate-800 text-slate-400'
-              }`}
-            >
-              <MapPin className="w-4 h-4" />
-              1. Sınırsız Toprak
-            </button>
-            <button
-              type="button"
-              onClick={() => setCreateForm({ ...createForm, mode: 'vs', maxPlayers: 5 })}
-              className={`py-3.5 px-3 rounded-2xl border text-xs font-bold flex flex-col items-center gap-1 transition ${
-                createForm.mode === 'vs'
-                  ? 'bg-rose-500/20 border-rose-400 text-rose-300 shadow-lg shadow-rose-500/10'
-                  : 'bg-slate-950 border-slate-800 text-slate-400'
-              }`}
-            >
-              <Swords className="w-4 h-4" />
-              2. VS (Duran Elenir!)
-            </button>
-          </div>
-
           <div className="flex gap-3">
-            {createForm.mode === 'vs' ? (
-              <select
-                value={createForm.maxPlayers}
-                onChange={(e) => setCreateForm({ ...createForm, maxPlayers: Number(e.target.value) })}
-                className="w-1/2 bg-slate-950 border border-slate-700 rounded-2xl px-4 py-3 font-semibold"
-              >
-                {[5, 4, 3, 2, 1].map((n) => (
-                  <option key={n} value={n}>
-                    {n} Kişilik VS
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                type="number"
-                min={2}
-                max={50}
-                value={createForm.maxPlayers}
-                onChange={(e) => setCreateForm({ ...createForm, maxPlayers: e.target.value })}
-                className="w-1/2 bg-slate-950 border border-slate-700 rounded-2xl px-4 py-3 font-semibold"
-              />
-            )}
+            <select
+              value={createForm.maxPlayers}
+              onChange={(e) => setCreateForm({ ...createForm, maxPlayers: Number(e.target.value) })}
+              className="w-1/2 bg-slate-950 border border-slate-700 rounded-2xl px-4 py-3 font-semibold"
+            >
+              {[5, 4, 3, 2, 1].map((n) => (
+                <option key={n} value={n}>
+                  {n} Kişilik VS
+                </option>
+              ))}
+            </select>
             <button
               type="button"
               onClick={() => setCreateForm({ ...createForm, isPublic: !createForm.isPublic })}
