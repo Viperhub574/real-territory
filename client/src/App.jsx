@@ -63,6 +63,16 @@ export default function App() {
   const [gpsStatus, setGpsStatus] = useState({ text: 'GPS Bekleniyor...', ok: true });
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [installPrompt, setInstallPrompt] = useState(null);
+
+  useEffect(() => {
+    const handler = (e) => {
+      e.preventDefault();
+      setInstallPrompt(e);
+    };
+    window.addEventListener('beforeinstallprompt', handler);
+    return () => window.removeEventListener('beforeinstallprompt', handler);
+  }, []);
 
   const socketRef = useRef(null);
   const mapRef = useRef(null);
@@ -307,6 +317,19 @@ export default function App() {
       <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-6">
         <div className="w-full max-w-md space-y-6">
           <div className="text-center space-y-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (installPrompt) {
+                  installPrompt.prompt();
+                } else {
+                  alert('Telefona yüklemek için tarayıcı menüsünden "Ana Ekrana Ekle" veya "Uygulamayı Yükle" seçeneğine dokun.');
+                }
+              }}
+              className="mb-2 px-4 py-2 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-xs font-bold"
+            >
+              📲 Uygulamayı İndir / Yükle
+            </button>
             <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-emerald-500/15 border border-emerald-400/30 mb-2">
               <MapPin className="w-8 h-8 text-emerald-400" />
             </div>
@@ -563,7 +586,7 @@ export default function App() {
   // ---------------- GAME SCREEN ----------------
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-slate-950">
-      <div ref={mapContainerRef} className="h-full w-full z-0" />
+      <div ref={mapContainerRef} className={`h-full w-full z-0 ${room?.mode === 'vs' ? 'hidden' : ''}`} />
 
       {/* Top HUD */}
       <div className="absolute top-3 left-3 right-3 z-10 flex flex-col gap-2 pointer-events-none">
@@ -614,10 +637,10 @@ export default function App() {
         )}
       </div>
 
-      {/* VS Split-Screen Player Cards */}
+      {/* VS Split-Screen Player Cards (4 bitişik kare, harita gizli) */}
       {room?.mode === 'vs' && room?.status === 'active' && (
         <div
-          className={`absolute inset-x-3 top-24 bottom-16 z-10 grid gap-2 pointer-events-none ${
+          className={`absolute inset-x-2 top-20 bottom-14 z-10 grid gap-1 pointer-events-none ${
             players.length <= 1 ? 'grid-cols-1' : 'grid-cols-2'
           }`}
         >

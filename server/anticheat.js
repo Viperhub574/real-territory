@@ -48,7 +48,7 @@ export function validateMovement(prevState, nextPayload) {
     return { valid: false, reason: 'INVALID_COORDS' };
   }
 
-  if (accuracy != null && accuracy > 40) {
+  if (accuracy != null && accuracy > 100) {
     return { valid: false, reason: 'LOW_GPS_ACCURACY', detail: `Doğruluk yetersiz (${Math.round(accuracy)}m)` };
   }
 
@@ -69,8 +69,8 @@ export function validateMovement(prevState, nextPayload) {
     };
   }
 
-  // Must actually displace in real world (> 2.0m) to count as walking progress
-  if (dist < 2.0) {
+  // Must actually displace in real world (> 0.8m) to count as walking progress
+  if (dist < 0.8) {
     return { valid: false, reason: 'STATIONARY', detail: 'Fiziksel yer değiştirme yok' };
   }
 
