@@ -645,11 +645,11 @@ export default function App() {
           }`}
         >
           {players.map((p) => {
-            const idleSec = p.last_move_at ? Math.max(0, Math.floor((Date.now() - p.last_move_at) / 1000)) : 0;
-            const statusText = p.eliminated ? 'ELENDİ' : idleSec >= 3 ? 'DURUYOR!' : 'YÜRÜYOR';
+            const idleSec = p.idle_sec ?? 0;
+            const statusText = p.eliminated ? 'ELENDİ' : idleSec >= 4 ? 'DURUYOR!' : 'YÜRÜYOR';
             const statusColor = p.eliminated
               ? 'bg-red-500/20 text-red-400 border-red-500/40'
-              : idleSec >= 3
+              : idleSec >= 4
               ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
               : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
             return (

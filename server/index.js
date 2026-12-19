@@ -42,12 +42,19 @@ function getRoomLeaderboard(roomId) {
     )
     .all(roomId);
 
-  return rows.map((r) => ({
-    ...r,
-    area_m2: r.cell_count * CELL_AREA_M2,
-    meters: Math.round(r.meters || 0),
-    steps: r.steps || 0,
-  }));
+  const now = Date.now();
+  return rows.map((r) => {
+    const totalMeters = Math.round(r.meters || 0);
+    const totalSteps = Math.max(r.steps || 0, Math.floor((r.meters || 0) / 0.7));
+    const idleSec = r.last_move_at ? Math.max(0, Math.floor((now - r.last_move_at) / 1000)) : 0;
+    return {
+      ...r,
+      area_m2: r.cell_count * CELL_AREA_M2,
+      meters: totalMeters,
+      steps: totalSteps,
+      idle_sec: idleSec,
+    };
+  });
 }
 
 function getRoomTerritories(roomId) {
@@ -288,13 +295,13 @@ io.on('connection', (socket) => {
 
     moveStates.set(stateKey, { lat, lng, timestamp: now });
     const distMeters = check.distance || 0;
-    const addedSteps = Math.round(distMeters / 0.75);
     db.prepare(
       `UPDATE room_players
        SET last_lat = ?, last_lng = ?, last_seen = ?, last_move_at = ?,
-           meters = COALESCE(meters, 0) + ?, steps = COALESCE(steps, 0) + ?
+           meters = COALESCE(meters, 0) + ?,
+           steps = CAST((COALESCE(meters, 0) + ?) / 0.7 AS INTEGER)
        WHERE room_id = ? AND user_id = ?`
-    ).run(lat, lng, now, now, distMeters, addedSteps, cleanRoomId, userId);
+    ).run(lat, lng, now, now, distMeters, distMeters, cleanRoomId, userId);
 
     const user = db.prepare('SELECT id, username, color FROM users WHERE id = ?').get(userId);
     if (!user) return;
@@ -395,6 +402,12 @@ setInterval(() => {
     db.prepare('UPDATE room_players SET eliminated = 1 WHERE room_id = ? AND user_id = ?').run(row.room_id, row.user_id);
     io.to(row.room_id).emit('player:eliminated', { userId: row.user_id, username: row.username });
     io.to(row.room_id).emit('leaderboard:update', { players: getRoomLeaderboard(row.room_id) });
+  }
+
+  // Refresh live idle_sec for all active VS rooms
+  const activeVs = db.prepare("SELECT id FROM rooms WHERE mode = 'vs' AND status = 'active'").all();
+  for (const r of activeVs) {
+    io.to(r.id).emit('leaderboard:update', { players: getRoomLeaderboard(r.id) });
   }
 }, 2000);
 

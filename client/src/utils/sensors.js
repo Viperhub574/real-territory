@@ -78,9 +78,10 @@ export function createMotionTracker() {
     samples.push(mag);
     if (samples.length > 25) samples.shift();
 
-    // Detect violent shaking (> 24 m/s^2) or sharp floor/table impact (> 28 m/s^2 spike)
-    isShaking = samples.some((v) => v > 24);
-    isImpact = mag > 28;
+    // Normal walking in hand/pocket is ~9.8-22 m/s^2.
+    // Sustained violent shaking: >= 6 samples above 32 m/s^2. Sharp table/floor impact: > 42 m/s^2.
+    isShaking = samples.filter((v) => v > 32).length >= 6;
+    isImpact = mag > 42;
   };
 
   window.addEventListener('devicemotion', onMotion);

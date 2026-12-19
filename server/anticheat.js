@@ -80,7 +80,7 @@ export function validateMovement(prevState, nextPayload) {
     if (isShaking || isImpact) {
       return { valid: false, reason: 'SHAKE_OR_IMPACT', detail: 'Sallama veya yere vurma tespit edildi — geçersiz!' };
     }
-    if (stepVariance < 0.05 && dist > 4) {
+    if (stepVariance < 0.02 && dist > 8) {
       return { valid: false, reason: 'GPS_DRIFT_NO_MOTION', detail: 'Adım sensörü hareketi doğrulamadı' };
     }
   }
