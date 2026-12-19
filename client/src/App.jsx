@@ -637,10 +637,10 @@ export default function App() {
         )}
       </div>
 
-      {/* VS Split-Screen Player Cards (4 bitişik kare, harita gizli) */}
+      {/* VS Split-Screen Player Cards (4 bitişik orta boy kare, büyük adım sayısı) */}
       {room?.mode === 'vs' && room?.status === 'active' && (
         <div
-          className={`absolute inset-x-2 top-20 bottom-14 z-10 grid gap-1 pointer-events-none ${
+          className={`absolute inset-x-3 top-24 mx-auto max-w-lg z-10 grid gap-2 pointer-events-none ${
             players.length <= 1 ? 'grid-cols-1' : 'grid-cols-2'
           }`}
         >
@@ -655,29 +655,29 @@ export default function App() {
             return (
               <div
                 key={p.id}
-                className="bg-slate-900/85 backdrop-blur border border-slate-700/80 rounded-2xl p-3 flex flex-col justify-between"
+                className="bg-slate-900/90 backdrop-blur border border-slate-700/80 rounded-2xl p-3 flex flex-col justify-between aspect-square"
               >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="w-3.5 h-3.5 rounded-full" style={{ backgroundColor: p.color }} />
-                    <span className="font-bold text-sm truncate">{p.username}</span>
+                <div className="flex items-center justify-between gap-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: p.color }} />
+                    <span className="font-bold text-xs truncate">{p.username}</span>
                   </div>
-                  <span className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${statusColor}`}>
+                  <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-full border shrink-0 ${statusColor}`}>
                     {statusText}
                   </span>
                 </div>
-                <div className="grid grid-cols-3 gap-1 text-center mt-2">
-                  <div className="bg-slate-950/70 rounded-xl p-1.5">
-                    <div className="text-[10px] text-slate-400">Adım</div>
-                    <div className="font-black text-sm text-white">{p.steps || 0}</div>
+                <div className="text-center my-1">
+                  <div className="text-[10px] text-slate-400 uppercase font-semibold">Adım</div>
+                  <div className="text-3xl font-black text-white leading-none">{p.steps || 0}</div>
+                </div>
+                <div className="grid grid-cols-2 gap-1 text-center">
+                  <div className="bg-slate-950/70 rounded-lg p-1">
+                    <div className="text-[9px] text-slate-400">Metre</div>
+                    <div className="font-bold text-xs text-cyan-400">{p.meters || 0}m</div>
                   </div>
-                  <div className="bg-slate-950/70 rounded-xl p-1.5">
-                    <div className="text-[10px] text-slate-400">Metre</div>
-                    <div className="font-black text-sm text-cyan-400">{p.meters || 0}m</div>
-                  </div>
-                  <div className="bg-slate-950/70 rounded-xl p-1.5">
-                    <div className="text-[10px] text-slate-400">Durma</div>
-                    <div className="font-black text-sm text-amber-400">{idleSec}sn</div>
+                  <div className="bg-slate-950/70 rounded-lg p-1">
+                    <div className="text-[9px] text-slate-400">Durma</div>
+                    <div className="font-bold text-xs text-amber-400">{idleSec}sn</div>
                   </div>
                 </div>
               </div>
