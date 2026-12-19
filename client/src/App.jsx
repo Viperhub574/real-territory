@@ -15,8 +15,19 @@ import {
   User,
   ArrowLeft,
   CheckCircle2,
+  Eye,
+  LogOut,
+  Footprints,
+  Swords,
+  Sparkles,
 } from 'lucide-react';
-import { createMotionTracker, playAlarmSiren, requestAllPermissions, requestNotificationPermission, sendOSNotification } from './utils/sensors';
+import {
+  createMotionTracker,
+  playAlarmSiren,
+  requestAllPermissions,
+  requestNotificationPermission,
+  sendOSNotification,
+} from './utils/sensors';
 
 const SERVER_URL = import.meta.env.VITE_SERVER_URL || window.location.origin;
 const CELL_SIZE_DEG = 0.00015;
@@ -38,6 +49,7 @@ export default function App() {
     const saved = localStorage.getItem('rt_user');
     return saved ? JSON.parse(saved) : null;
   });
+  const [lastRoomId, setLastRoomId] = useState(() => localStorage.getItem('rt_last_room') || '');
   const [usernameInput, setUsernameInput] = useState(user?.username || '');
   const [selectedColor, setSelectedColor] = useState(user?.color || COLORS[0].hex);
 
@@ -58,8 +70,9 @@ export default function App() {
   const [room, setRoom] = useState(null);
   const [players, setPlayers] = useState([]);
   const [territories, setTerritories] = useState({});
-  const [countdown, setCountdown] = useState(null);
+  const [isSpectator, setIsSpectator] = useState(false);
   const [alarm, setAlarm] = useState(null);
+  const [captureToast, setCaptureToast] = useState(null);
   const [gpsStatus, setGpsStatus] = useState({ text: 'GPS Bekleniyor...', ok: true });
   const [sensorSupported, setSensorSupported] = useState(true);
   const [stepFlash, setStepFlash] = useState(false);
@@ -82,6 +95,9 @@ export default function App() {
   const mapContainerRef = useRef(null);
   const cellLayersRef = useRef(new Map());
   const playerMarkersRef = useRef(new Map());
+  const trailLineRef = useRef(null);
+  const trailCoordsRef = useRef([]);
+  const accuracyCircleRef = useRef(null);
   const myPosRef = useRef(null);
 
   // Initialize Socket.IO
@@ -89,35 +105,24 @@ export default function App() {
     const s = io(SERVER_URL, { autoConnect: true });
     socketRef.current = s;
 
-    s.on('room:state', ({ room: r, players: p, territories: t }) => {
+    s.on('room:state', ({ room: r, players: p, territories: t, isSpectator: spec }) => {
       setRoom(r);
       setPlayers(p);
+      setIsSpectator(Boolean(spec));
+      localStorage.setItem('rt_last_room', r.id);
+      setLastRoomId(r.id);
+
       const mapObj = {};
       t.forEach((cell) => {
         mapObj[cell.cell_id] = cell;
       });
       setTerritories(mapObj);
+      trailCoordsRef.current = [];
       setScreen('game');
     });
 
     s.on('leaderboard:update', ({ players: p }) => {
       setPlayers(p);
-    });
-
-    s.on('game:countdown', ({ seconds }) => {
-      let c = seconds;
-      setCountdown(c);
-      const timer = setInterval(() => {
-        c -= 1;
-        if (c > 0) {
-          setCountdown(c);
-        } else if (c === 0) {
-          setCountdown(room?.mode === 'vs' ? 'DURMA!' : 'BAŞLA!');
-        } else {
-          setCountdown(null);
-          clearInterval(timer);
-        }
-      }, 1000);
     });
 
     s.on('game:started', () => {
@@ -128,7 +133,13 @@ export default function App() {
       setTerritories((prev) => ({ ...prev, [cell.cell_id]: cell }));
       if (cell.owner_id === user?.id) {
         setCaptureFlash(true);
+        setCaptureToast(
+          cell.stolen_from && cell.stolen_from !== user?.id
+            ? '⚔️ Rakip bölgesi fethedildi! (+215 m²)'
+            : '🏴 Yeni toprak alındı! (+215 m²)'
+        );
         setTimeout(() => setCaptureFlash(false), 650);
+        setTimeout(() => setCaptureToast(null), 2600);
       }
     });
 
@@ -137,17 +148,32 @@ export default function App() {
       let marker = playerMarkersRef.current.get(userId);
       if (!marker) {
         marker = L.circleMarker([lat, lng], {
-          radius: 9,
+          radius: userId === user?.id ? 10 : 8,
           color: '#ffffff',
-          weight: 2,
+          weight: userId === user?.id ? 3 : 2,
           fillColor: color,
           fillOpacity: 1,
         })
-          .bindTooltip(username, { permanent: true, direction: 'top', offset: [0, -10] })
+          .bindTooltip(username, { permanent: true, direction: 'top', offset: [0, -10], className: 'rt-tooltip' })
           .addTo(mapRef.current);
         playerMarkersRef.current.set(userId, marker);
       } else {
         marker.setLatLng([lat, lng]);
+      }
+
+      if (userId === user?.id) {
+        trailCoordsRef.current.push([lat, lng]);
+        if (trailCoordsRef.current.length > 200) trailCoordsRef.current.shift();
+        if (!trailLineRef.current) {
+          trailLineRef.current = L.polyline(trailCoordsRef.current, {
+            color,
+            weight: 4,
+            opacity: 0.75,
+            dashArray: '6, 6',
+          }).addTo(mapRef.current);
+        } else {
+          trailLineRef.current.setLatLngs(trailCoordsRef.current);
+        }
       }
     });
 
@@ -167,7 +193,7 @@ export default function App() {
     });
 
     return () => s.disconnect();
-  }, [soundEnabled]);
+  }, [soundEnabled, user?.id]);
 
   useEffect(() => {
     if (user && socketRef.current) {
@@ -175,7 +201,6 @@ export default function App() {
     }
   }, [user]);
 
-  // Fetch public rooms when opening join screen
   useEffect(() => {
     if (screen === 'join') {
       fetch(`${SERVER_URL}/api/rooms`)
@@ -192,7 +217,7 @@ export default function App() {
     const map = L.map(mapContainerRef.current, {
       zoomControl: false,
       attributionControl: false,
-    }).setView([41.0082, 28.9784], 17);
+    }).setView([41.0082, 28.9784], 18);
 
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
@@ -205,6 +230,8 @@ export default function App() {
       mapRef.current = null;
       cellLayersRef.current.clear();
       playerMarkersRef.current.clear();
+      trailLineRef.current = null;
+      accuracyCircleRef.current = null;
     };
   }, [screen]);
 
@@ -217,6 +244,7 @@ export default function App() {
       const existing = cellLayersRef.current.get(cell.cell_id);
       if (existing) {
         existing.setStyle({ color: cell.owner_color, fillColor: cell.owner_color });
+        existing.setTooltipContent(`${cell.owner_name} • 215 m²`);
       } else {
         const south = cell.lat_idx * CELL_SIZE_DEG;
         const west = cell.lng_idx * CELL_SIZE_DEG;
@@ -227,31 +255,35 @@ export default function App() {
           ],
           {
             color: cell.owner_color,
-            weight: 1,
+            weight: 1.5,
+            opacity: 0.9,
             fillColor: cell.owner_color,
-            fillOpacity: 0.42,
+            fillOpacity: 0.45,
           }
-        ).addTo(map);
+        )
+          .bindTooltip(`${cell.owner_name} • 215 m²`, { className: 'rt-tooltip' })
+          .addTo(map);
         cellLayersRef.current.set(cell.cell_id, rect);
       }
     });
   }, [territories]);
 
-  // Real GPS + Accelerometer tracking during active game
+  // Real GPS + Accelerometer/Gyroscope tracking during active game
   useEffect(() => {
     if (screen !== 'game' || !room || !user) return;
     requestNotificationPermission();
+
     let flashTimer = null;
     const triggerStepFlash = () => {
       setStepFlash(true);
       if (flashTimer) clearTimeout(flashTimer);
       flashTimer = setTimeout(() => setStepFlash(false), 320);
     };
+
     const motionTracker = createMotionTracker(() => {
-      if (room.status === 'active') triggerStepFlash();
+      if (room.status === 'active' && !isSpectator) triggerStepFlash();
     });
 
-    // Keep screen/sensors active in foreground when supported (battery-friendly WakeLock)
     let wakeLock = null;
     if ('wakeLock' in navigator) {
       navigator.wakeLock.request('screen').then((wl) => {
@@ -261,20 +293,34 @@ export default function App() {
 
     if (!('geolocation' in navigator)) {
       setGpsStatus({ text: 'Cihazda GPS desteklenmiyor', ok: false });
-      return;
+      return () => motionTracker.destroy();
     }
 
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
         const { latitude, longitude, accuracy } = pos.coords;
         myPosRef.current = [latitude, longitude];
-        if (mapRef.current && !mapRef.current._rtCentered) {
-          mapRef.current.setView([latitude, longitude], 18);
-          mapRef.current._rtCentered = true;
+        if (mapRef.current) {
+          if (!mapRef.current._rtCentered) {
+            mapRef.current.setView([latitude, longitude], 18);
+            mapRef.current._rtCentered = true;
+          }
+          if (!accuracyCircleRef.current) {
+            accuracyCircleRef.current = L.circle([latitude, longitude], {
+              radius: Math.min(accuracy, 45),
+              color: user.color,
+              weight: 1,
+              fillColor: user.color,
+              fillOpacity: 0.08,
+            }).addTo(mapRef.current);
+          } else {
+            accuracyCircleRef.current.setLatLng([latitude, longitude]);
+            accuracyCircleRef.current.setRadius(Math.min(accuracy, 45));
+          }
         }
-        setGpsStatus({ text: `GPS Aktif (±${Math.round(accuracy)}m)`, ok: accuracy <= 100 });
+        setGpsStatus({ text: `GPS Aktif (±${Math.round(accuracy)}m)`, ok: accuracy <= 65 });
 
-        if (room.status === 'active') {
+        if (room.status === 'active' && !isSpectator) {
           socketRef.current?.emit('player:move', {
             roomId: room.id,
             userId: user.id,
@@ -295,9 +341,8 @@ export default function App() {
       setSensorSupported(motionTracker.isSupported());
     }, 2500);
 
-    // 1.2s motion heartbeat so rhythmic walking steps count even if GPS holds position indoors
     const stepTimer = setInterval(() => {
-      if (room.status !== 'active' || !myPosRef.current) return;
+      if (room.status !== 'active' || isSpectator || !myPosRef.current) return;
       const stats = motionTracker.getStats();
       if (stats.sensorAvailable) setSensorSupported(true);
       if (stats.detectedSteps > 0 || stats.isShaking || stats.isImpact || stats.isJumping) {
@@ -310,7 +355,7 @@ export default function App() {
           motion: stats,
         });
       }
-    }, 1200);
+    }, 1000);
 
     return () => {
       navigator.geolocation.clearWatch(watchId);
@@ -320,10 +365,13 @@ export default function App() {
       if (wakeLock) wakeLock.release().catch(() => {});
       motionTracker.destroy();
     };
-  }, [screen, room?.id, room?.status, user?.id]);
+  }, [screen, room?.id, room?.status, user?.id, isSpectator]);
 
-  async function handleAuth(nextScreen) {
-    if (!usernameInput.trim()) return alert('Lütfen oyuncu adını gir');
+  async function ensureUser() {
+    if (!usernameInput.trim()) {
+      alert('Lütfen oyuncu adını gir');
+      return null;
+    }
     requestAllPermissions();
     const res = await fetch(`${SERVER_URL}/api/auth`, {
       method: 'POST',
@@ -334,8 +382,14 @@ export default function App() {
     if (data.user) {
       setUser(data.user);
       localStorage.setItem('rt_user', JSON.stringify(data.user));
-      if (nextScreen) setScreen(nextScreen);
+      return data.user;
     }
+    return null;
+  }
+
+  async function handleAuth(nextScreen) {
+    const authed = await ensureUser();
+    if (authed && nextScreen) setScreen(nextScreen);
   }
 
   async function handleCreateRoom(e) {
@@ -348,23 +402,40 @@ export default function App() {
     });
     const data = await res.json();
     if (data.error) return alert(data.error);
-    socketRef.current.emit('room:join', { roomId: data.room.id, userId: user.id });
+    socketRef.current.emit('room:join', { roomId: data.room.id, userId: user.id, asSpectator: false });
   }
 
-  function handleJoinRoom(id) {
-    if (!user) return alert('Önce giriş yapmalısın');
+  async function handleJoinRoom(id, asSpectator = false) {
+    const activeUser = user || (await ensureUser());
+    if (!activeUser) return;
     if (!id.trim()) return alert('Oda ID girin');
-    socketRef.current.emit('room:join', { roomId: id.trim().toUpperCase(), userId: user.id });
+    socketRef.current.emit('room:join', {
+      roomId: id.trim().toUpperCase(),
+      userId: activeUser.id,
+      asSpectator,
+    });
+  }
+
+  function handleLeaveRoom() {
+    if (room && user) {
+      socketRef.current?.emit('room:leave', { roomId: room.id, userId: user.id });
+    }
+    setRoom(null);
+    setScreen('menu');
   }
 
   const myPlayer = players.find((p) => p.id === user?.id);
+  const activeContenders = players.filter((p) => !p.spectator);
+  const aliveCount = activeContenders.filter((p) => !p.eliminated).length;
 
-  // ---------------- SCREENS ----------------
+  // ---------------- MENU SCREEN ----------------
   if (screen === 'menu') {
     return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-6">
-        <div className="w-full max-w-md space-y-6">
-          <div className="text-center space-y-2">
+      <div className="min-h-screen bg-slate-950 relative overflow-hidden flex flex-col items-center justify-center p-5">
+        <div className="pointer-events-none absolute -top-28 left-1/2 -translate-x-1/2 w-[500px] h-[500px] rounded-full bg-emerald-500/10 blur-3xl" />
+
+        <div className="relative w-full max-w-md space-y-5">
+          <div className="flex justify-center">
             <button
               type="button"
               onClick={() => {
@@ -374,40 +445,61 @@ export default function App() {
                   alert('Telefona yüklemek için tarayıcı menüsünden "Ana Ekrana Ekle" veya "Uygulamayı Yükle" seçeneğine dokun.');
                 }
               }}
-              className="mb-2 px-4 py-2 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-xs font-bold"
+              className="px-4 py-2 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 text-xs font-bold flex items-center gap-2 transition shadow-lg shadow-emerald-950/50"
             >
               📲 Uygulamayı İndir / Yükle
             </button>
-            <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-emerald-500/15 border border-emerald-400/30 mb-2">
-              <MapPin className="w-8 h-8 text-emerald-400" />
-            </div>
-            <h1 className="text-4xl font-black tracking-tight bg-gradient-to-r from-emerald-400 to-cyan-400 bg-clip-text text-transparent">
-              REAL TERRITORY
-            </h1>
-            <p className="text-slate-400 text-sm">Gerçek dünyada yürü, haritayı fethet.</p>
           </div>
 
-          <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-4">
+          <div className="text-center space-y-2">
+            <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-gradient-to-br from-emerald-500/25 to-cyan-500/20 border border-emerald-400/40 shadow-lg shadow-emerald-500/10">
+              <MapPin className="w-8 h-8 text-emerald-400" />
+            </div>
+            <h1 className="text-4xl font-black tracking-tight bg-gradient-to-r from-emerald-400 via-teal-300 to-cyan-400 bg-clip-text text-transparent">
+              REAL TERRITORY
+            </h1>
+            <p className="text-slate-400 text-sm">Gerçek dünyada yürü, alanları fethet, rakipleri ele.</p>
+          </div>
+
+          {lastRoomId && (
+            <button
+              type="button"
+              onClick={() => handleJoinRoom(lastRoomId, true)}
+              className="w-full py-3 px-4 rounded-2xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/40 text-indigo-200 text-sm font-bold flex items-center justify-between transition"
+            >
+              <span className="flex items-center gap-2">
+                <Eye className="w-4 h-4 text-indigo-400" /> Son Oyuna İzleyici Dön (#{lastRoomId})
+              </span>
+              <span className="text-xs text-indigo-400">Canlı İzle →</span>
+            </button>
+          )}
+
+          <div className="bg-slate-900/80 backdrop-blur-xl border border-slate-800/90 rounded-3xl p-5 space-y-4 shadow-2xl">
             <div>
-              <label className="text-xs font-semibold text-slate-400 uppercase">Oyuncu Adı</label>
+              <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Oyuncu Adı</label>
               <input
                 value={usernameInput}
                 onChange={(e) => setUsernameInput(e.target.value)}
                 placeholder="Örn: Ahmet"
-                className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-emerald-400"
+                className="mt-1.5 w-full bg-slate-950/90 border border-slate-700/80 rounded-2xl px-4 py-3 text-white font-semibold focus:outline-none focus:border-emerald-400 transition"
               />
             </div>
 
             <div>
-              <label className="text-xs font-semibold text-slate-400 uppercase">Bölge Rengin</label>
-              <div className="grid grid-cols-4 gap-2 mt-2">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Bölge Rengin</label>
+                <span className="text-[11px] text-slate-500">Odada benzersiz atanır</span>
+              </div>
+              <div className="grid grid-cols-4 gap-2.5 mt-2">
                 {COLORS.map((c) => (
                   <button
                     key={c.hex}
                     type="button"
                     onClick={() => setSelectedColor(c.hex)}
-                    className={`h-10 rounded-xl border-2 transition ${
-                      selectedColor === c.hex ? 'border-white scale-105' : 'border-transparent opacity-70'
+                    className={`h-10 rounded-xl border-2 transition-all ${
+                      selectedColor === c.hex
+                        ? 'border-white scale-105 shadow-lg'
+                        : 'border-transparent opacity-65 hover:opacity-100'
                     }`}
                     style={{ backgroundColor: c.hex }}
                     title={c.name}
@@ -420,20 +512,20 @@ export default function App() {
           <div className="grid grid-cols-1 gap-3">
             <button
               onClick={() => handleAuth('join')}
-              className="w-full py-4 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-lg flex items-center justify-center gap-2 transition"
+              className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:brightness-110 text-slate-950 font-black text-lg flex items-center justify-center gap-2 shadow-xl shadow-emerald-500/20 transition"
             >
-              <Play className="w-5 h-5" /> Oyuna Başla
+              <Play className="w-5 h-5 fill-slate-950" /> Oyuna Başla
             </button>
             <div className="grid grid-cols-2 gap-3">
               <button
                 onClick={() => handleAuth('create')}
-                className="py-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-slate-700 font-semibold flex items-center justify-center gap-2"
+                className="py-3.5 rounded-2xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 font-bold flex items-center justify-center gap-2 transition"
               >
                 <PlusCircle className="w-5 h-5 text-cyan-400" /> Oda Oluştur
               </button>
               <button
                 onClick={() => handleAuth('join')}
-                className="py-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-slate-700 font-semibold flex items-center justify-center gap-2"
+                className="py-3.5 rounded-2xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 font-bold flex items-center justify-center gap-2 transition"
               >
                 <LogIn className="w-5 h-5 text-emerald-400" /> ID ile Katıl
               </button>
@@ -441,13 +533,13 @@ export default function App() {
             <div className="grid grid-cols-2 gap-3">
               <button
                 onClick={() => handleAuth('profile')}
-                className="py-3 rounded-xl bg-slate-900/60 border border-slate-800 text-slate-300 text-sm flex items-center justify-center gap-2"
+                className="py-3 rounded-2xl bg-slate-900/60 hover:bg-slate-900 border border-slate-800 text-slate-300 text-sm font-semibold flex items-center justify-center gap-2 transition"
               >
                 <User className="w-4 h-4" /> Profil
               </button>
               <button
                 onClick={() => setScreen('settings')}
-                className="py-3 rounded-xl bg-slate-900/60 border border-slate-800 text-slate-300 text-sm flex items-center justify-center gap-2"
+                className="py-3 rounded-2xl bg-slate-900/60 hover:bg-slate-900 border border-slate-800 text-slate-300 text-sm font-semibold flex items-center justify-center gap-2 transition"
               >
                 <Settings className="w-4 h-4" /> Ayarlar
               </button>
@@ -458,15 +550,22 @@ export default function App() {
     );
   }
 
+  // ---------------- CREATE ROOM ----------------
   if (screen === 'create') {
     return (
-      <div className="min-h-screen bg-slate-950 p-6 flex flex-col items-center justify-center">
-        <form onSubmit={handleCreateRoom} className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
+      <div className="min-h-screen bg-slate-950 p-5 flex flex-col items-center justify-center">
+        <form
+          onSubmit={handleCreateRoom}
+          className="w-full max-w-md bg-slate-900/90 backdrop-blur border border-slate-800 rounded-3xl p-6 space-y-4 shadow-2xl"
+        >
           <div className="flex items-center gap-3">
-            <button type="button" onClick={() => setScreen('menu')} className="p-2 rounded-xl bg-slate-800">
+            <button type="button" onClick={() => setScreen('menu')} className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700">
               <ArrowLeft className="w-5 h-5" />
             </button>
-            <h2 className="text-xl font-bold">Oda Oluştur</h2>
+            <div>
+              <h2 className="text-xl font-black">Oda Oluştur</h2>
+              <p className="text-xs text-slate-400">Savaş modunu ve kuralları belirle</p>
+            </div>
           </div>
 
           <input
@@ -474,53 +573,59 @@ export default function App() {
             placeholder="Oda Adı (Örn: Kadıköy Meydan)"
             value={createForm.name}
             onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })}
-            className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3"
+            className="w-full bg-slate-950 border border-slate-700 rounded-2xl px-4 py-3 focus:outline-none focus:border-emerald-400"
           />
           <input
             placeholder="Özel Oda ID (Boş bırakılırsa otomatik)"
             value={createForm.customId}
             onChange={(e) => setCreateForm({ ...createForm, customId: e.target.value })}
-            className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 uppercase"
+            className="w-full bg-slate-950 border border-slate-700 rounded-2xl px-4 py-3 uppercase focus:outline-none focus:border-emerald-400"
           />
           <input
             placeholder="İddia Başlığı (Örn: En çok toprağı kazanan 500 TL kazanır)"
             value={createForm.wagerTitle}
             onChange={(e) => setCreateForm({ ...createForm, wagerTitle: e.target.value })}
-            className="w-full bg-slate-950 border border-amber-500/40 rounded-xl px-4 py-3 text-amber-300"
+            className="w-full bg-slate-950 border border-amber-500/40 rounded-2xl px-4 py-3 text-amber-300 focus:outline-none focus:border-amber-400"
           />
-          <div className="grid grid-cols-2 gap-2">
+
+          <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
               onClick={() => setCreateForm({ ...createForm, mode: 'territory', maxPlayers: 10 })}
-              className={`py-3 rounded-xl border text-xs font-bold ${
+              className={`py-3.5 px-3 rounded-2xl border text-xs font-bold flex flex-col items-center gap-1 transition ${
                 createForm.mode === 'territory'
-                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
-                  : 'bg-slate-950 border-slate-700 text-slate-400'
+                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300 shadow-lg shadow-emerald-500/10'
+                  : 'bg-slate-950 border-slate-800 text-slate-400'
               }`}
             >
-              1. Sınırsız Toprak Alma
+              <MapPin className="w-4 h-4" />
+              1. Sınırsız Toprak
             </button>
             <button
               type="button"
               onClick={() => setCreateForm({ ...createForm, mode: 'vs', maxPlayers: 5 })}
-              className={`py-3 rounded-xl border text-xs font-bold ${
+              className={`py-3.5 px-3 rounded-2xl border text-xs font-bold flex flex-col items-center gap-1 transition ${
                 createForm.mode === 'vs'
-                  ? 'bg-rose-500/20 border-rose-400 text-rose-300'
-                  : 'bg-slate-950 border-slate-700 text-slate-400'
+                  ? 'bg-rose-500/20 border-rose-400 text-rose-300 shadow-lg shadow-rose-500/10'
+                  : 'bg-slate-950 border-slate-800 text-slate-400'
               }`}
             >
-              2. VS (Durma, Elenirsin!)
+              <Swords className="w-4 h-4" />
+              2. VS (Duran Elenir!)
             </button>
           </div>
+
           <div className="flex gap-3">
             {createForm.mode === 'vs' ? (
               <select
                 value={createForm.maxPlayers}
                 onChange={(e) => setCreateForm({ ...createForm, maxPlayers: Number(e.target.value) })}
-                className="w-1/2 bg-slate-950 border border-slate-700 rounded-xl px-4 py-3"
+                className="w-1/2 bg-slate-950 border border-slate-700 rounded-2xl px-4 py-3 font-semibold"
               >
-                {[1, 2, 3, 4, 5].map((n) => (
-                  <option key={n} value={n}>{n} Kişilik VS</option>
+                {[5, 4, 3, 2, 1].map((n) => (
+                  <option key={n} value={n}>
+                    {n} Kişilik VS
+                  </option>
                 ))}
               </select>
             ) : (
@@ -530,18 +635,22 @@ export default function App() {
                 max={50}
                 value={createForm.maxPlayers}
                 onChange={(e) => setCreateForm({ ...createForm, maxPlayers: e.target.value })}
-                className="w-1/2 bg-slate-950 border border-slate-700 rounded-xl px-4 py-3"
+                className="w-1/2 bg-slate-950 border border-slate-700 rounded-2xl px-4 py-3 font-semibold"
               />
             )}
             <button
               type="button"
               onClick={() => setCreateForm({ ...createForm, isPublic: !createForm.isPublic })}
-              className="w-1/2 rounded-xl border border-slate-700 bg-slate-950 font-semibold text-sm"
+              className="w-1/2 rounded-2xl border border-slate-700 bg-slate-950 font-bold text-sm"
             >
-              {createForm.isPublic ? 'Herkese Açık' : 'Özel Oda'}
+              {createForm.isPublic ? '🌐 Herkese Açık' : '🔒 Özel Oda'}
             </button>
           </div>
-          <button type="submit" className="w-full py-4 rounded-xl bg-emerald-500 text-slate-950 font-bold text-lg">
+
+          <button
+            type="submit"
+            className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-cyan-400 text-slate-950 font-black text-lg shadow-xl shadow-emerald-500/20"
+          >
             Odayı Kur ve Gir
           </button>
         </form>
@@ -549,46 +658,87 @@ export default function App() {
     );
   }
 
+  // ---------------- JOIN ROOM ----------------
   if (screen === 'join') {
     return (
-      <div className="min-h-screen bg-slate-950 p-6 flex flex-col items-center">
+      <div className="min-h-screen bg-slate-950 p-5 flex flex-col items-center">
         <div className="w-full max-w-md space-y-4">
           <div className="flex items-center gap-3">
-            <button onClick={() => setScreen('menu')} className="p-2 rounded-xl bg-slate-800">
+            <button onClick={() => setScreen('menu')} className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700">
               <ArrowLeft className="w-5 h-5" />
             </button>
-            <h2 className="text-xl font-bold">Odaya Katıl</h2>
+            <div>
+              <h2 className="text-xl font-black">Odaya Katıl / İzle</h2>
+              <p className="text-xs text-slate-400">ID gir veya aktif odalardan seç</p>
+            </div>
           </div>
-          <div className="flex gap-2">
+
+          <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3 space-y-2">
             <input
               value={joinId}
               onChange={(e) => setJoinId(e.target.value)}
               placeholder="Oda ID (Örn: A7X9K2)"
-              className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 uppercase"
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 uppercase font-bold tracking-wider"
             />
-            <button
-              onClick={() => handleJoinRoom(joinId)}
-              className="px-6 rounded-xl bg-emerald-500 text-slate-950 font-bold"
-            >
-              Katıl
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                onClick={() => handleJoinRoom(joinId, false)}
+                className="py-3 rounded-xl bg-emerald-500 text-slate-950 font-black text-sm"
+              >
+                Oyuncu Katıl
+              </button>
+              <button
+                onClick={() => handleJoinRoom(joinId, true)}
+                className="py-3 rounded-xl bg-indigo-500/20 border border-indigo-400/50 text-indigo-200 font-bold text-sm flex items-center justify-center gap-1.5"
+              >
+                <Eye className="w-4 h-4" /> İzleyici Gir
+              </button>
+            </div>
           </div>
 
-          <div className="space-y-2 pt-2">
-            <h3 className="text-xs font-semibold text-slate-400 uppercase">Açık Odalar</h3>
-            {publicRooms.length === 0 && <p className="text-slate-500 text-sm">Henüz açık oda yok.</p>}
+          <div className="space-y-2.5 pt-2">
+            <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Açık Odalar</h3>
+            {publicRooms.length === 0 && (
+              <div className="p-6 rounded-2xl bg-slate-900/50 border border-slate-800/80 text-center text-slate-500 text-sm">
+                Henüz açık oda yok. Yeni bir oda kur!
+              </div>
+            )}
             {publicRooms.map((r) => (
               <div
                 key={r.id}
-                onClick={() => handleJoinRoom(r.id)}
-                className="p-4 rounded-2xl bg-slate-900 border border-slate-800 hover:border-emerald-500/50 cursor-pointer flex justify-between items-center"
+                className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 flex justify-between items-center gap-3"
               >
-                <div>
-                  <div className="font-bold">{r.name} <span className="text-xs text-slate-400">#{r.id}</span></div>
-                  {r.wager_title && <div className="text-xs text-amber-400 mt-0.5">{r.wager_title}</div>}
+                <div className="min-w-0">
+                  <div className="font-bold flex items-center gap-2 flex-wrap">
+                    <span className="truncate">{r.name}</span>
+                    <span className="text-[11px] text-slate-400">#{r.id}</span>
+                    <span
+                      className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                        r.mode === 'vs' ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'
+                      }`}
+                    >
+                      {r.mode === 'vs' ? 'VS' : 'TOPRAK'}
+                    </span>
+                  </div>
+                  {r.wager_title && <div className="text-xs text-amber-400 mt-0.5 truncate">🏆 {r.wager_title}</div>}
+                  <div className="text-[11px] text-slate-400 mt-1 flex items-center gap-2">
+                    <span className="flex items-center gap-1">
+                      <Users className="w-3.5 h-3.5" /> {r.player_count}/{r.max_players}
+                    </span>
+                    <span>• {r.status === 'active' ? '🟢 Devam Ediyor' : '⏳ Bekliyor'}</span>
+                  </div>
                 </div>
-                <div className="text-sm text-slate-300 flex items-center gap-1">
-                  <Users className="w-4 h-4" /> {r.player_count}/{r.max_players}
+                <div className="flex flex-col gap-1.5 shrink-0">
+                  <button
+                    onClick={() => handleJoinRoom(r.id, r.status === 'active')}
+                    className={`px-4 py-2 rounded-xl font-bold text-xs ${
+                      r.status === 'active'
+                        ? 'bg-indigo-500/25 border border-indigo-400/50 text-indigo-200'
+                        : 'bg-emerald-500 text-slate-950'
+                    }`}
+                  >
+                    {r.status === 'active' ? 'İzle' : 'Katıl'}
+                  </button>
                 </div>
               </div>
             ))}
@@ -598,26 +748,36 @@ export default function App() {
     );
   }
 
+  // ---------------- PROFILE / SETTINGS ----------------
   if (screen === 'profile' || screen === 'settings') {
     return (
       <div className="min-h-screen bg-slate-950 p-6 flex flex-col items-center justify-center">
-        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
+        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 space-y-4">
           <div className="flex items-center gap-3">
-            <button onClick={() => setScreen('menu')} className="p-2 rounded-xl bg-slate-800">
+            <button onClick={() => setScreen('menu')} className="p-2.5 rounded-xl bg-slate-800">
               <ArrowLeft className="w-5 h-5" />
             </button>
-            <h2 className="text-xl font-bold">{screen === 'profile' ? 'Profil' : 'Ayarlar'}</h2>
+            <h2 className="text-xl font-black">{screen === 'profile' ? 'Profil' : 'Ayarlar'}</h2>
           </div>
           {screen === 'profile' ? (
-            <div className="space-y-2">
-              <div className="text-slate-400 text-sm">Oyuncu: <span className="text-white font-bold">{user?.username}</span></div>
-              <div className="flex items-center gap-2 text-slate-400 text-sm">
-                Renk: <span className="w-5 h-5 rounded-full inline-block" style={{ backgroundColor: user?.color }} />
+            <div className="space-y-3">
+              <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
+                <div className="text-slate-400 text-sm">
+                  Oyuncu: <span className="text-white font-bold">{user?.username}</span>
+                </div>
+                <div className="flex items-center gap-2 text-slate-400 text-sm">
+                  Renk: <span className="w-5 h-5 rounded-full inline-block border border-white/40" style={{ backgroundColor: user?.color }} />
+                </div>
+                <div className="text-slate-400 text-sm">
+                  Toplam Adım: <span className="text-emerald-400 font-bold">{(user?.total_steps || 0).toLocaleString('tr-TR')}</span>
+                </div>
               </div>
             </div>
           ) : (
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-2"><Volume2 className="w-5 h-5 text-emerald-400" /> Saldırı Sesli Alarmı</span>
+            <div className="flex items-center justify-between p-4 rounded-2xl bg-slate-950 border border-slate-800">
+              <span className="flex items-center gap-2 font-semibold">
+                <Volume2 className="w-5 h-5 text-emerald-400" /> Saldırı Sesli Alarmı
+              </span>
               <button
                 onClick={() => setSoundEnabled(!soundEnabled)}
                 className={`px-4 py-2 rounded-xl font-bold ${soundEnabled ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-400'}`}
@@ -634,162 +794,231 @@ export default function App() {
   // ---------------- GAME SCREEN ----------------
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-slate-950">
+      {/* Map hidden in VS mode */}
       <div ref={mapContainerRef} className={`h-full w-full z-0 ${room?.mode === 'vs' ? 'hidden' : ''}`} />
 
-      {/* Top HUD */}
-      <div className="absolute top-3 left-3 right-3 z-10 flex flex-col gap-2 pointer-events-none">
-        <div className="flex items-center justify-between gap-2 pointer-events-auto">
+      {/* VS Arena Ambient Background */}
+      {room?.mode === 'vs' && (
+        <div className="absolute inset-0 z-0 bg-[radial-gradient(circle_at_top,_rgba(16,185,129,0.14),_transparent_55%)]" />
+      )}
+
+      {/* Top Tactical HUD */}
+      <div className="absolute top-3 left-3 right-3 z-20 flex flex-col gap-2 pointer-events-none">
+        <div className="flex items-start justify-between gap-2 pointer-events-auto">
+          {/* Player Step / Distance / Territory Card with White Step Flash */}
           <div
-            className={`backdrop-blur border rounded-2xl px-4 py-2.5 flex items-center gap-3 transition-all duration-150 ${
+            className={`backdrop-blur-xl border rounded-2xl px-4 py-2.5 flex items-center gap-3 transition-all duration-150 ${
               stepFlash
-                ? 'bg-white/35 border-white ring-4 ring-white shadow-[0_0_30px_rgba(255,255,255,0.95)]'
+                ? 'bg-white/40 border-white ring-4 ring-white shadow-[0_0_36px_rgba(255,255,255,1)]'
                 : captureFlash
-                ? 'bg-emerald-500/30 border-emerald-300 ring-2 ring-emerald-400'
-                : 'bg-slate-900/90 border-slate-700/80'
+                ? 'bg-emerald-500/35 border-emerald-300 ring-2 ring-emerald-400'
+                : 'bg-slate-900/90 border-slate-700/80 shadow-xl'
             }`}
           >
-            <span className="w-3.5 h-3.5 rounded-full shrink-0" style={{ backgroundColor: user?.color }} />
+            <span className="w-3.5 h-3.5 rounded-full shrink-0 ring-2 ring-white/40" style={{ backgroundColor: user?.color }} />
             <div>
-              <div className="text-[11px] text-slate-300">Oda #{room?.id} • {room?.name} {room?.mode === 'vs' ? '• VS' : ''}</div>
-              <div className="flex items-baseline gap-3">
-                <span className="text-2xl font-black text-white tracking-tight">
-                  {sensorSupported ? `${(myPlayer?.steps || 0).toLocaleString('tr-TR')} ADIM` : 'Sensör Yok'}
-                </span>
-                <span className="text-sm font-bold text-cyan-300">
-                  {myPlayer?.meters >= 1000
-                    ? `${(myPlayer.meters / 1000).toFixed(2)} KM`
-                    : `${myPlayer?.meters || 0} M`}
-                </span>
-                <span className="text-sm font-bold text-emerald-300">{myPlayer?.area_m2 || 0} M²</span>
+              <div className="text-[11px] text-slate-300 font-semibold flex items-center gap-1.5">
+                <span>#{room?.id} • {room?.name}</span>
+                {room?.mode === 'vs' && (
+                  <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-300 text-[9px] font-black">
+                    VS ({aliveCount}/{activeContenders.length})
+                  </span>
+                )}
               </div>
-              <div className="text-[10px] text-emerald-400 font-semibold">
-                {sensorSupported
-                  ? `Bugün: ${(myPlayer?.user_today_steps || 0).toLocaleString('tr-TR')} • Toplam: ${(myPlayer?.user_total_steps || 0).toLocaleString('tr-TR')} adım`
-                  : 'Cihaz ivmeölçer/jiroskop desteklemiyor — tahmini adım üretilmiyor'}
-              </div>
+
+              {isSpectator ? (
+                <div className="text-sm font-black text-indigo-300 flex items-center gap-1.5 mt-0.5">
+                  <Eye className="w-4 h-4" /> İZLEYİCİ MODU
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-baseline gap-2.5 flex-wrap">
+                    <span className="text-3xl font-black text-white tracking-tight tabular-nums leading-none flex items-center gap-1">
+                      <Footprints className="w-5 h-5 text-emerald-400" />
+                      {sensorSupported ? `${(myPlayer?.steps || 0).toLocaleString('tr-TR')}` : 'Sensör Yok'}
+                    </span>
+                    <span className="text-xs font-extrabold text-cyan-300">
+                      {myPlayer?.meters >= 1000
+                        ? `${(myPlayer.meters / 1000).toFixed(2)} KM`
+                        : `${myPlayer?.meters || 0} M`}
+                    </span>
+                    {room?.mode !== 'vs' && (
+                      <span className="text-xs font-extrabold text-emerald-300">{myPlayer?.area_m2 || 0} M²</span>
+                    )}
+                  </div>
+                  <div className="text-[10px] text-emerald-400/90 font-semibold mt-0.5">
+                    {sensorSupported
+                      ? `Bugün: ${(myPlayer?.user_today_steps || 0).toLocaleString('tr-TR')} • Toplam: ${(myPlayer?.user_total_steps || 0).toLocaleString('tr-TR')} adım`
+                      : 'Cihaz ivmeölçer/jiroskop desteklemiyor — tahmini adım üretilmiyor'}
+                  </div>
+                </>
+              )}
             </div>
           </div>
 
-          <div className="flex gap-2">
-            <button
-              onClick={() => {
-                if (myPosRef.current && mapRef.current) {
-                  mapRef.current.setView(myPosRef.current, 18);
-                }
-              }}
-              className="p-3 rounded-2xl bg-slate-900/90 border border-slate-700 text-emerald-400"
-              title="Konumuma Odaklan"
-            >
-              <Crosshair className="w-5 h-5" />
-            </button>
+          <div className="flex gap-1.5">
+            {room?.mode !== 'vs' && (
+              <button
+                onClick={() => {
+                  if (myPosRef.current && mapRef.current) {
+                    mapRef.current.setView(myPosRef.current, 18);
+                  }
+                }}
+                className="p-3 rounded-2xl bg-slate-900/90 border border-slate-700 text-emerald-400 hover:bg-slate-800"
+                title="Konumuma Odaklan"
+              >
+                <Crosshair className="w-5 h-5" />
+              </button>
+            )}
             <button
               onClick={() => setShowLeaderboard(!showLeaderboard)}
-              className="p-3 rounded-2xl bg-slate-900/90 border border-slate-700 text-amber-400"
+              className="p-3 rounded-2xl bg-slate-900/90 border border-slate-700 text-amber-400 hover:bg-slate-800"
               title="Liderlik Tablosu"
             >
               <Trophy className="w-5 h-5" />
+            </button>
+            <button
+              onClick={handleLeaveRoom}
+              className="p-3 rounded-2xl bg-slate-900/90 border border-slate-700 text-rose-400 hover:bg-slate-800"
+              title="Oyundan Çık (İzleyici olarak dönebilirsin)"
+            >
+              <LogOut className="w-5 h-5" />
             </button>
           </div>
         </div>
 
         {room?.wager_title && (
-          <div className="self-center bg-amber-500/20 border border-amber-400/40 backdrop-blur px-4 py-1.5 rounded-full text-xs font-bold text-amber-300">
+          <div className="self-center bg-amber-500/20 border border-amber-400/40 backdrop-blur px-4 py-1 rounded-full text-xs font-bold text-amber-300 shadow">
             🏆 {room.wager_title}
           </div>
         )}
 
+        {captureToast && (
+          <div className="self-center bg-emerald-500 text-slate-950 px-4 py-1.5 rounded-full text-xs font-black flex items-center gap-1.5 shadow-lg animate-bounce">
+            <Sparkles className="w-4 h-4" /> {captureToast}
+          </div>
+        )}
+
         {alarm && (
-          <div className="bg-red-600/95 border border-red-300 rounded-2xl p-3 flex items-center gap-3 animate-pulse pointer-events-auto">
+          <div className="bg-red-600/95 border border-red-300 rounded-2xl p-3 flex items-center gap-3 animate-pulse pointer-events-auto shadow-xl">
             <ShieldAlert className="w-6 h-6 text-white shrink-0" />
             <div className="text-sm font-bold text-white">{alarm.message}</div>
           </div>
         )}
       </div>
 
-      {/* VS Split-Screen Player Cards (4 bitişik orta boy kare, büyük adım sayısı) */}
+      {/* VS Arena: 4 Medium Square Cards (Map hidden, Big Steps, White Light Flash on Step) */}
       {room?.mode === 'vs' && room?.status === 'active' && (
-        <div
-          className={`absolute inset-x-3 top-24 mx-auto max-w-lg z-10 grid gap-2 pointer-events-none ${
-            players.length <= 1 ? 'grid-cols-1' : 'grid-cols-2'
-          }`}
-        >
-          {players.map((p) => {
-            const idleSec = p.idle_sec ?? 0;
-            const statusText = p.eliminated ? 'ELENDİ' : idleSec >= 4 ? 'DURUYOR!' : 'YÜRÜYOR';
-            const statusColor = p.eliminated
-              ? 'bg-red-500/20 text-red-400 border-red-500/40'
-              : idleSec >= 4
-              ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-              : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
-            const isMe = p.id === user?.id;
-            const flashMe = isMe && stepFlash;
-            return (
-              <div
-                key={p.id}
-                className={`backdrop-blur border rounded-2xl p-3 flex flex-col justify-between aspect-square transition-all duration-150 ${
-                  flashMe
-                    ? 'bg-white/40 border-white ring-4 ring-white shadow-[0_0_38px_rgba(255,255,255,0.95)] scale-[1.02]'
-                    : 'bg-slate-900/90 border-slate-700/80'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: p.color }} />
-                    <span className="font-bold text-xs truncate">{p.username}</span>
+        <div className="absolute inset-x-3 top-28 bottom-16 z-10 flex items-center justify-center pointer-events-none">
+          <div
+            className={`w-full max-w-lg grid gap-2.5 ${
+              activeContenders.length <= 1 ? 'grid-cols-1 max-w-xs' : 'grid-cols-2'
+            }`}
+          >
+            {activeContenders.map((p) => {
+              const idleSec = p.idle_sec ?? 0;
+              const isMe = p.id === user?.id;
+              const flashMe = isMe && stepFlash;
+              const dangerPct = p.eliminated ? 100 : Math.min(100, (idleSec / 10) * 100);
+              const statusText = p.eliminated ? 'ELENDİ' : idleSec >= 4 ? 'DURUYOR!' : 'YÜRÜYOR';
+              const statusColor = p.eliminated
+                ? 'bg-red-500/25 text-red-300 border-red-500/50'
+                : idleSec >= 4
+                ? 'bg-amber-500/25 text-amber-300 border-amber-500/50 animate-pulse'
+                : 'bg-emerald-500/25 text-emerald-300 border-emerald-500/50';
+
+              return (
+                <div
+                  key={p.id}
+                  className={`backdrop-blur-xl border rounded-3xl p-3.5 flex flex-col justify-between aspect-square transition-all duration-150 ${
+                    flashMe
+                      ? 'bg-white/45 border-white ring-4 ring-white shadow-[0_0_45px_rgba(255,255,255,1)] scale-[1.03]'
+                      : p.eliminated
+                      ? 'bg-slate-900/55 border-red-900/60 opacity-65'
+                      : 'bg-slate-900/90 border-slate-700/80 shadow-2xl'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="w-3.5 h-3.5 rounded-full shrink-0 ring-2 ring-white/30" style={{ backgroundColor: p.color }} />
+                      <span className="font-extrabold text-xs truncate">
+                        {p.username} {isMe ? '(Sen)' : ''}
+                      </span>
+                    </div>
+                    <span className={`text-[9px] font-black px-2 py-0.5 rounded-full border shrink-0 ${statusColor}`}>
+                      {statusText}
+                    </span>
                   </div>
-                  <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-full border shrink-0 ${statusColor}`}>
-                    {statusText}
-                  </span>
+
+                  <div className="text-center my-1">
+                    <div className="text-[10px] text-slate-300 uppercase font-bold tracking-wider">Adım</div>
+                    <div className="text-5xl font-black text-white leading-none tracking-tight tabular-nums">
+                      {isMe && !sensorSupported ? '—' : (p.steps || 0).toLocaleString('tr-TR')}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-2 gap-1.5 text-center">
+                      <div className="bg-slate-950/75 rounded-xl p-1.5">
+                        <div className="text-[9px] text-slate-400 font-semibold">Mesafe</div>
+                        <div className="font-extrabold text-xs text-cyan-400 tabular-nums">{p.meters || 0}m</div>
+                      </div>
+                      <div className="bg-slate-950/75 rounded-xl p-1.5">
+                        <div className="text-[9px] text-slate-400 font-semibold">Durma</div>
+                        <div className="font-extrabold text-xs text-amber-400 tabular-nums">{idleSec}sn</div>
+                      </div>
+                    </div>
+                    <div className="h-1.5 w-full bg-slate-950 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-500 ${
+                          idleSec >= 6 ? 'bg-red-500' : idleSec >= 3 ? 'bg-amber-400' : 'bg-emerald-400'
+                        }`}
+                        style={{ width: `${dangerPct}%` }}
+                      />
+                    </div>
+                  </div>
                 </div>
-                <div className="text-center my-1">
-                  <div className="text-[10px] text-slate-300 uppercase font-semibold">Adım</div>
-                  <div className="text-5xl font-black text-white leading-none tracking-tight">
-                    {isMe && !sensorSupported ? '—' : (p.steps || 0)}
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-1 text-center">
-                  <div className="bg-slate-950/70 rounded-lg p-1">
-                    <div className="text-[9px] text-slate-400">Metre</div>
-                    <div className="font-bold text-xs text-cyan-400">{p.meters || 0}m</div>
-                  </div>
-                  <div className="bg-slate-950/70 rounded-lg p-1">
-                    <div className="text-[9px] text-slate-400">Durma</div>
-                    <div className="font-bold text-xs text-amber-400">{idleSec}sn</div>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       )}
 
-      {/* Waiting / Start Controls */}
+      {/* Waiting Room Controls (Instant Start — No Countdown) */}
       {room?.status === 'waiting' && (
-        <div className="absolute bottom-20 left-4 right-4 z-10 flex justify-center gap-3">
-          <button
-            onClick={() => socketRef.current.emit('room:ready', { roomId: room.id, userId: user.id, ready: !myPlayer?.ready })}
-            className="px-6 py-3.5 rounded-2xl bg-slate-900 border border-emerald-400 text-emerald-400 font-bold flex items-center gap-2"
-          >
-            <CheckCircle2 className="w-5 h-5" /> {myPlayer?.ready ? 'Hazırım' : 'Hazır Ol'}
-          </button>
-          {room.host_id === user?.id && (
-            <button
-              onClick={() => socketRef.current.emit('game:start', { roomId: room.id, userId: user.id })}
-              className="px-6 py-3.5 rounded-2xl bg-emerald-500 text-slate-950 font-black flex items-center gap-2"
-            >
-              <Play className="w-5 h-5" /> Oyunu Başlat
-            </button>
+        <div className="absolute bottom-20 left-4 right-4 z-20 flex flex-col items-center gap-3">
+          <div className="bg-slate-900/90 backdrop-blur border border-slate-700 rounded-2xl px-4 py-2 text-xs text-slate-300">
+            Odadaki Oyuncular: <span className="font-bold text-white">{activeContenders.length}</span> • Hazır:{' '}
+            <span className="font-bold text-emerald-400">{activeContenders.filter((p) => p.ready).length}</span>
+          </div>
+          {!isSpectator && (
+            <div className="flex justify-center gap-3">
+              <button
+                onClick={() => socketRef.current.emit('room:ready', { roomId: room.id, userId: user.id, ready: !myPlayer?.ready })}
+                className="px-6 py-3.5 rounded-2xl bg-slate-900 border border-emerald-400 text-emerald-400 font-bold flex items-center gap-2 shadow-xl"
+              >
+                <CheckCircle2 className="w-5 h-5" /> {myPlayer?.ready ? 'Hazırım' : 'Hazır Ol'}
+              </button>
+              {room.host_id === user?.id && (
+                <button
+                  onClick={() => socketRef.current.emit('game:start', { roomId: room.id, userId: user.id })}
+                  className="px-6 py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 text-slate-950 font-black flex items-center gap-2 shadow-xl"
+                >
+                  <Play className="w-5 h-5 fill-slate-950" /> Oyunu Başlat
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
 
-      {/* Bottom GPS & Anti-Cheat Status */}
-      <div className="absolute bottom-4 left-4 right-4 z-10 flex justify-between items-center gap-2 pointer-events-none">
+      {/* Bottom GPS & Sensor Status */}
+      <div className="absolute bottom-4 left-4 right-4 z-20 flex justify-between items-center gap-2 pointer-events-none flex-wrap">
         <div
           className={`px-3.5 py-2 rounded-full text-xs font-semibold backdrop-blur border ${
             gpsStatus.ok
-              ? 'bg-emerald-950/80 border-emerald-500/40 text-emerald-300'
-              : 'bg-red-950/80 border-red-500/40 text-red-300'
+              ? 'bg-emerald-950/85 border-emerald-500/40 text-emerald-300'
+              : 'bg-red-950/85 border-red-500/40 text-red-300'
           }`}
         >
           {gpsStatus.text}
@@ -801,28 +1030,29 @@ export default function App() {
         )}
       </div>
 
-      {/* Countdown Overlay */}
-      {countdown !== null && (
-        <div className="absolute inset-0 z-30 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center">
-          <div className="text-7xl font-black text-emerald-400 animate-bounce">{countdown}</div>
-        </div>
-      )}
-
       {/* Leaderboard Drawer */}
       {showLeaderboard && (
-        <div className="absolute top-24 right-3 w-72 z-20 bg-slate-900/95 backdrop-blur border border-slate-700 rounded-2xl p-4 space-y-2">
-          <div className="font-bold text-sm flex items-center gap-2 text-amber-400">
+        <div className="absolute top-28 right-3 w-76 z-30 bg-slate-900/95 backdrop-blur-xl border border-slate-700 rounded-3xl p-4 space-y-2 shadow-2xl">
+          <div className="font-black text-sm flex items-center gap-2 text-amber-400">
             <Trophy className="w-4 h-4" /> Liderlik Tablosu
           </div>
           {players.map((p, idx) => (
-            <div key={p.id} className="flex items-center justify-between text-sm py-1.5 border-b border-slate-800 last:border-0">
-              <div className="flex items-center gap-2">
+            <div key={p.id} className="flex items-center justify-between text-xs py-2 border-b border-slate-800 last:border-0 gap-3">
+              <div className="flex items-center gap-2 min-w-0">
                 <span className="text-slate-400 font-bold w-4">{idx + 1}.</span>
-                <span className="w-3 h-3 rounded-full" style={{ backgroundColor: p.color }} />
-                <span className="font-semibold">{p.username}</span>
-                {!p.online && <span className="text-[10px] text-slate-500">(Çevrimdışı)</span>}
+                <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: p.color }} />
+                <span className="font-bold truncate">{p.username}</span>
+                {p.spectator ? (
+                  <span className="text-[10px] text-indigo-400">(İzleyici)</span>
+                ) : p.eliminated ? (
+                  <span className="text-[10px] text-red-400">(Elendi)</span>
+                ) : !p.online ? (
+                  <span className="text-[10px] text-slate-500">(Çevrimdışı)</span>
+                ) : null}
               </div>
-              <span className="font-bold text-emerald-400">{p.area_m2} m²</span>
+              <span className="font-extrabold text-emerald-400 shrink-0 tabular-nums">
+                {room?.mode === 'vs' ? `${p.steps || 0} adım` : `${p.area_m2} m²`}
+              </span>
             </div>
           ))}
         </div>

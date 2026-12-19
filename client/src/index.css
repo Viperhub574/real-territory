@@ -7,6 +7,7 @@ html, body, #root {
   margin: 0;
   padding: 0;
   touch-action: manipulation;
+  background: #020617;
 }
 
 button, a, input, select {
@@ -14,10 +15,25 @@ button, a, input, select {
 }
 
 .leaflet-container {
-  background: #090d16;
+  background: #060a14;
   font-family: inherit;
 }
 
 .leaflet-tile-pane {
-  filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%);
+  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%) saturate(85%);
+}
+
+.rt-tooltip {
+  background: rgba(15, 23, 42, 0.92) !important;
+  border: 1px solid rgba(148, 163, 184, 0.35) !important;
+  color: #f8fafc !important;
+  font-weight: 700 !important;
+  font-size: 11px !important;
+  border-radius: 9999px !important;
+  padding: 2px 8px !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45) !important;
+}
+
+.rt-tooltip::before {
+  display: none !important;
 }

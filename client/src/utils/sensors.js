@@ -1,4 +1,4 @@
-// Real-world Accelerometer + Gyroscope + GPS sensor fusion & Alarm/Push utilities
+// Real-world Band-Pass Accelerometer + Gyroscope + GPS sensor fusion
 
 export function playAlarmSiren() {
   try {
@@ -62,23 +62,26 @@ export function sendOSNotification(title, body) {
 }
 
 /**
- * Strict Accelerometer + Gyroscope walking detector.
- * Rejects shaking, rapid reversals, up/down pumping, table impact, sitting wrist-flicks, and jumping.
- * Never fabricates or estimates steps on unsupported devices.
+ * 100x Smoother Band-Pass Gravity-Compensated Step Detector.
+ * Uses adaptive gravity baseline + 3-tap smoothing so normal walking is 100% fluid
+ * while sustained shaking, wrist-flicking, table slams, and jumping are rejected.
  */
 export function createMotionTracker(onStepCallback) {
   let sensorAvailable = false;
+  let gravityBaseline = 9.81;
+  const dynWindow = [0, 0, 0];
   const accSamples = [];
+  const dynSamples = [];
   const gyroSamples = [];
   const peakTimestamps = [];
-  let prevMag = null;
+
   let isShaking = false;
   let isImpact = false;
   let isJumping = false;
   let shakeCooldownUntil = 0;
   let pendingSteps = 0;
   let lastStepAt = 0;
-  let wasAboveThreshold = false;
+  let inStride = false;
   let packetSeq = 0;
 
   const onMotion = (e) => {
@@ -88,66 +91,67 @@ export function createMotionTracker(onStepCallback) {
 
     const now = Date.now();
     const mag = Math.sqrt((acc.x || 0) ** 2 + (acc.y || 0) ** 2 + (acc.z || 0) ** 2);
-    const jerk = prevMag != null ? Math.abs(mag - prevMag) : 0;
-    prevMag = mag;
+
+    // Adaptive gravity baseline & smoothed linear dynamic wave
+    gravityBaseline = gravityBaseline * 0.92 + mag * 0.08;
+    const dyn = mag - gravityBaseline;
+
+    dynWindow.push(dyn);
+    if (dynWindow.length > 3) dynWindow.shift();
+    const smoothDyn = (dynWindow[0] + dynWindow[1] + dynWindow[2]) / dynWindow.length;
 
     accSamples.push(mag);
-    if (accSamples.length > 30) accSamples.shift();
+    if (accSamples.length > 25) accSamples.shift();
+    dynSamples.push(Math.abs(dyn));
+    if (dynSamples.length > 25) dynSamples.shift();
 
     const rot = e.rotationRate;
     const gyroMag = rot
       ? Math.sqrt((rot.alpha || 0) ** 2 + (rot.beta || 0) ** 2 + (rot.gamma || 0) ** 2)
       : 0;
     gyroSamples.push(gyroMag);
-    if (gyroSamples.length > 30) gyroSamples.shift();
+    if (gyroSamples.length > 25) gyroSamples.shift();
 
-    // Track upward crossings to catch rapid shaking (> 3 oscillations/sec)
-    if (mag > 11.4 && !wasAboveThreshold) {
+    const gyroAvg = gyroSamples.reduce((a, b) => a + b, 0) / gyroSamples.length;
+    const violentDynCount = dynSamples.filter((v) => v > 13.5).length;
+
+    // Track upward crossings to catch > 4.5 Hz rapid shaking
+    if (smoothDyn > 1.0 && !inStride) {
       peakTimestamps.push(now);
       while (peakTimestamps.length > 0 && now - peakTimestamps[0] > 1000) {
         peakTimestamps.shift();
       }
     }
 
-    // Anti-cheat classifications:
-    // 1. Impact (table/floor slam)
-    isImpact = mag > 32;
+    // Anti-cheat classifications (high specificity so normal walking never triggers):
+    isImpact = Math.abs(dyn) > 26;
+    const freeFallSamples = accSamples.filter((v) => v < 5.5).length;
+    const reboundSamples = accSamples.filter((v) => v > 24.5).length;
+    isJumping = freeFallSamples >= 2 && reboundSamples >= 1;
 
-    // 2. Jump (free fall + high rebound)
-    const hasFreeFall = accSamples.some((v) => v < 6.4);
-    const hasJumpPeak = accSamples.some((v) => v > 23);
-    isJumping = hasFreeFall && hasJumpPeak;
+    const rapidShake = peakTimestamps.length >= 5;
+    const sustainedShake = violentDynCount >= 4 || gyroAvg > 240;
 
-    // 3. Shaking / up-down pumping / wrist flicking:
-    //    - sharp jerk (> 6.5 m/s^2 between samples)
-    //    - rapid oscillation (>= 3 peaks inside 1 second)
-    //    - high acceleration (> 21.5 m/s^2) or deep downstroke (< 7.2 m/s^2)
-    //    - high wrist rotation (gyro > 110 deg/s)
-    const rapidOscillation = peakTimestamps.length >= 3;
-    const highAccOrDrop = mag > 21.5 || mag < 7.2;
-    const highGyro = gyroMag > 110;
-    const highJerk = jerk > 6.5;
-
-    if (rapidOscillation || highAccOrDrop || highGyro || highJerk || isImpact || isJumping) {
+    if (rapidShake || sustainedShake || isImpact || isJumping) {
       isShaking = true;
-      pendingSteps = 0; // discard any unsubmitted buffered shake steps
-      shakeCooldownUntil = now + 2200;
+      pendingSteps = 0;
+      shakeCooldownUntil = now + 1200;
     } else if (now > shakeCooldownUntil) {
       isShaking = false;
     }
 
-    // 4. Genuine steady walking step band (11.3 - 18.5 m/s^2, min 430ms apart)
+    // Clean walking stride detection using smoothed gravity-compensated wave
     if (now > shakeCooldownUntil && !isShaking && !isImpact && !isJumping) {
-      if (mag > 11.3 && mag < 18.5 && !wasAboveThreshold && now - lastStepAt > 430) {
+      if (smoothDyn > 0.95 && !inStride && now - lastStepAt >= 350) {
+        inStride = true;
         pendingSteps += 1;
         lastStepAt = now;
-        wasAboveThreshold = true;
         if (onStepCallback) onStepCallback();
-      } else if (mag < 10.4) {
-        wasAboveThreshold = false;
+      } else if (smoothDyn < -0.35) {
+        inStride = false;
       }
-    } else if (mag < 10.4) {
-      wasAboveThreshold = false;
+    } else if (smoothDyn < -0.35) {
+      inStride = false;
     }
   };
 

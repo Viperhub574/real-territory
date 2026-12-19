@@ -30,7 +30,7 @@ function getRoomLeaderboard(roomId) {
   const rows = db
     .prepare(
       `SELECT u.id, u.username, u.color, u.total_steps, u.today_steps, u.total_meters,
-              rp.online, rp.ready, rp.eliminated, rp.steps, rp.meters,
+              rp.online, rp.ready, rp.eliminated, rp.spectator, rp.steps, rp.meters,
               rp.last_lat, rp.last_lng, rp.last_move_at,
               COUNT(t.cell_id) AS cell_count,
               MAX(t.captured_at) AS last_capture
@@ -39,7 +39,7 @@ function getRoomLeaderboard(roomId) {
        LEFT JOIN territories t ON t.room_id = rp.room_id AND t.owner_id = u.id
        WHERE rp.room_id = ?
        GROUP BY u.id
-       ORDER BY rp.eliminated ASC, cell_count DESC, rp.meters DESC, u.username ASC`
+       ORDER BY rp.spectator ASC, rp.eliminated ASC, cell_count DESC, rp.meters DESC, u.username ASC`
     )
     .all(roomId);
 
@@ -206,20 +206,24 @@ io.on('connection', (socket) => {
     userSockets.get(userId).add(socket.id);
   });
 
-  socket.on('room:join', ({ roomId, userId }) => {
+  socket.on('room:join', ({ roomId, userId, asSpectator }) => {
     const cleanRoomId = roomId.toUpperCase();
     const room = db.prepare('SELECT * FROM rooms WHERE id = ?').get(cleanRoomId);
     if (!room) {
       return socket.emit('error:msg', { message: 'Oda bulunamadı' });
     }
 
-    const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM room_players WHERE room_id = ?').get(cleanRoomId);
-    const alreadyIn = db
-      .prepare('SELECT 1 FROM room_players WHERE room_id = ? AND user_id = ?')
+    const existingMember = db
+      .prepare('SELECT spectator, eliminated FROM room_players WHERE room_id = ? AND user_id = ?')
       .get(cleanRoomId, userId);
+    const countRow = db
+      .prepare('SELECT COUNT(*) AS cnt FROM room_players WHERE room_id = ? AND spectator = 0')
+      .get(cleanRoomId);
 
-    if (!alreadyIn && countRow.cnt >= room.max_players) {
-      return socket.emit('error:msg', { message: 'Oda dolu!' });
+    const joinAsSpectator = Boolean(asSpectator) || (room.status === 'active' && Boolean(existingMember)) || (room.status === 'active' && !existingMember);
+
+    if (!joinAsSpectator && !existingMember && countRow.cnt >= room.max_players) {
+      return socket.emit('error:msg', { message: 'Oda dolu! İzleyici olarak katılabilirsiniz.' });
     }
 
     currentRoomId = cleanRoomId;
@@ -238,15 +242,27 @@ io.on('connection', (socket) => {
     }
 
     db.prepare(
-      `INSERT INTO room_players (room_id, user_id, ready, online, last_seen)
-       VALUES (?, ?, 0, 1, ?)
-       ON CONFLICT(room_id, user_id) DO UPDATE SET online = 1, last_seen = excluded.last_seen`
-    ).run(cleanRoomId, userId, Date.now());
+      `INSERT INTO room_players (room_id, user_id, ready, online, spectator, last_seen)
+       VALUES (?, ?, 0, 1, ?, ?)
+       ON CONFLICT(room_id, user_id) DO UPDATE SET online = 1, spectator = CASE WHEN ? = 1 THEN 1 ELSE room_players.spectator END, last_seen = excluded.last_seen`
+    ).run(cleanRoomId, userId, joinAsSpectator ? 1 : 0, Date.now(), joinAsSpectator ? 1 : 0);
 
     const players = getRoomLeaderboard(cleanRoomId);
     const territories = getRoomTerritories(cleanRoomId);
-    socket.emit('room:state', { room, players, territories });
+    socket.emit('room:state', { room, players, territories, isSpectator: joinAsSpectator });
     io.to(cleanRoomId).emit('leaderboard:update', { players });
+  });
+
+  socket.on('room:leave', ({ roomId, userId }) => {
+    const cleanRoomId = roomId.toUpperCase();
+    socket.leave(cleanRoomId);
+    db.prepare('UPDATE room_players SET online = 0, last_seen = ? WHERE room_id = ? AND user_id = ?').run(
+      Date.now(),
+      cleanRoomId,
+      userId
+    );
+    io.to(cleanRoomId).emit('leaderboard:update', { players: getRoomLeaderboard(cleanRoomId) });
+    if (currentRoomId === cleanRoomId) currentRoomId = null;
   });
 
   socket.on('room:ready', ({ roomId, userId, ready }) => {
@@ -264,15 +280,11 @@ io.on('connection', (socket) => {
     const room = db.prepare('SELECT * FROM rooms WHERE id = ?').get(cleanRoomId);
     if (!room || room.host_id !== userId) return;
 
-    db.prepare("UPDATE rooms SET status = 'countdown' WHERE id = ?").run(cleanRoomId);
-    io.to(cleanRoomId).emit('game:countdown', { seconds: 3 });
-
-    setTimeout(() => {
-      const now = Date.now();
-      db.prepare("UPDATE rooms SET status = 'active' WHERE id = ?").run(cleanRoomId);
-      db.prepare('UPDATE room_players SET last_move_at = ?, eliminated = 0 WHERE room_id = ?').run(now, cleanRoomId);
-      io.to(cleanRoomId).emit('game:started', { startedAt: now });
-    }, 3500);
+    const now = Date.now();
+    db.prepare("UPDATE rooms SET status = 'active' WHERE id = ?").run(cleanRoomId);
+    db.prepare('UPDATE room_players SET last_move_at = ?, eliminated = 0 WHERE room_id = ?').run(now, cleanRoomId);
+    io.to(cleanRoomId).emit('game:started', { startedAt: now });
+    io.to(cleanRoomId).emit('leaderboard:update', { players: getRoomLeaderboard(cleanRoomId) });
   });
 
   socket.on('player:move', ({ roomId, userId, lat, lng, accuracy, motion }) => {
@@ -294,7 +306,10 @@ io.on('connection', (socket) => {
       return;
     }
 
-    // Anti-shake-in-place lock: require real GPS displacement (>= 1.5m) after every 4 sensor steps
+    const rp = db.prepare('SELECT eliminated, spectator FROM room_players WHERE room_id = ? AND user_id = ?').get(cleanRoomId, userId);
+    if (rp?.eliminated || rp?.spectator) return;
+
+    // Anti-shake-in-place lock: require real GPS displacement (>= 1.2m) after every 8 sensor steps
     let anchorLat = prevState?.anchorLat ?? lat;
     let anchorLng = prevState?.anchorLng ?? lng;
     let unconfirmedSteps = prevState?.unconfirmedSteps ?? 0;
@@ -303,23 +318,20 @@ io.on('connection', (socket) => {
       ? Math.hypot((lat - anchorLat) * 111320, (lng - anchorLng) * 111320 * Math.cos((lat * Math.PI) / 180))
       : 0;
 
-    if (anchorDist >= 1.5) {
+    if (anchorDist >= 1.2) {
       anchorLat = lat;
       anchorLng = lng;
       unconfirmedSteps = 0;
     } else if (check.detectedSteps > 0) {
       unconfirmedSteps += check.detectedSteps;
-      if (unconfirmedSteps > 4) {
+      if (unconfirmedSteps > 8) {
         socket.emit('movement:rejected', {
           reason: 'STATIONARY_SHAKE',
-          detail: 'Yerinde sallama engellendi — adım sayılması için GPS hareketi gerekli!',
+          detail: 'Yerinde sallama engellendi — adım için GPS yer değişimi bekleniyor!',
         });
         return;
       }
     }
-
-    const rp = db.prepare('SELECT eliminated FROM room_players WHERE room_id = ? AND user_id = ?').get(cleanRoomId, userId);
-    if (rp?.eliminated) return;
 
     moveStates.set(stateKey, {
       lat,
@@ -443,7 +455,7 @@ setInterval(() => {
        FROM room_players rp
        JOIN rooms r ON r.id = rp.room_id
        JOIN users u ON u.id = rp.user_id
-       WHERE r.mode = 'vs' AND r.status = 'active' AND rp.eliminated = 0
+       WHERE r.mode = 'vs' AND r.status = 'active' AND rp.eliminated = 0 AND rp.spectator = 0
          AND rp.last_move_at IS NOT NULL AND rp.last_move_at < ?`
     )
     .all(cutoff);
