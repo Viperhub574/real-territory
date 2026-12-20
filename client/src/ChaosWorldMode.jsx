@@ -8,13 +8,16 @@ import {
   DirectionalLight,
   ShadowGenerator,
   GlowLayer,
+  DefaultRenderingPipeline,
   MeshBuilder,
   PBRMaterial,
+  StandardMaterial,
   DynamicTexture,
   Vector3,
   Quaternion,
   Color3,
   Color4,
+  Mesh,
 } from '@babylonjs/core';
 import * as CANNON from 'cannon-es';
 import {
@@ -82,17 +85,35 @@ const QUICK_IDEAS = [
   'Yere dokunduğumda zıplayayım',
 ];
 
+function createSkyDomeTexture(scene, topHex = '#0284c7', horizonHex = '#bae6fd') {
+  const tex = new DynamicTexture('skyTex', { width: 64, height: 512 }, scene, false);
+  const ctx = tex.getContext();
+  const grad = ctx.createLinearGradient(0, 0, 0, 512);
+  grad.addColorStop(0, topHex);
+  grad.addColorStop(0.55, horizonHex);
+  grad.addColorStop(1, '#e0f2fe');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 512);
+  tex.update();
+  return tex;
+}
+
 function createTurfTexture(scene) {
   const tex = new DynamicTexture('turfTex', { width: 512, height: 512 }, scene, true);
   const ctx = tex.getContext();
-  ctx.fillStyle = '#22c55e';
+  ctx.fillStyle = '#16a34a';
   ctx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 4500; i++) {
-    ctx.fillStyle = Math.random() > 0.5 ? 'rgba(21, 128, 61, 0.35)' : 'rgba(134, 239, 172, 0.25)';
-    ctx.fillRect(Math.random() * 512, Math.random() * 512, 3, 6);
+  for (let i = 0; i < 7000; i++) {
+    ctx.fillStyle =
+      Math.random() > 0.55
+        ? 'rgba(21, 128, 61, 0.42)'
+        : Math.random() > 0.3
+        ? 'rgba(74, 222, 128, 0.3)'
+        : 'rgba(187, 247, 208, 0.18)';
+    ctx.fillRect(Math.random() * 512, Math.random() * 512, 2, 7);
   }
-  tex.uScale = 28;
-  tex.vScale = 28;
+  tex.uScale = 34;
+  tex.vScale = 34;
   tex.update();
   return tex;
 }
@@ -106,6 +127,9 @@ export default function ChaosWorldMode({ username = '', color = '#38bdf8', onBac
   const [errorMsg, setErrorMsg] = useState('');
   const [now, setNow] = useState(Date.now());
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [rotatedLandscape, setRotatedLandscape] = useState(false);
+  const rotatedRef = useRef(false);
+  rotatedRef.current = rotatedLandscape;
 
   const stateRef = useRef(null);
   stateRef.current = worldState;
@@ -128,6 +152,11 @@ export default function ChaosWorldMode({ username = '', color = '#38bdf8', onBac
     const t = setInterval(() => setNow(Date.now()), 250);
     return () => clearInterval(t);
   }, []);
+
+  useEffect(() => {
+    const t = setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
+    return () => clearTimeout(t);
+  }, [rotatedLandscape]);
 
   const toggleFullscreenLandscape = async () => {
     try {
@@ -172,16 +201,62 @@ export default function ChaosWorldMode({ username = '', color = '#38bdf8', onBac
     scene.fogDensity = 0.0085;
     scene.fogColor = new Color3(0.49, 0.83, 0.99);
 
-    // PBR Environment + Bloom GlowLayer
+    // PBR Environment + Post-Processing Pipeline (FXAA + ACES Filmic Tone Mapping + Bloom)
     scene.createDefaultEnvironment({
       createGround: false,
       createSkybox: false,
-      environmentIntensity: 0.75,
+      environmentIntensity: 0.85,
     });
     new GlowLayer('glow', scene, { blurKernelSize: 32 });
 
     const camera = new UniversalCamera('cam', new Vector3(0, 4, 10), scene);
     camera.minZ = 0.2;
+    camera.maxZ = 400;
+
+    try {
+      const pipeline = new DefaultRenderingPipeline('defaultPipeline', true, scene, [camera]);
+      pipeline.fxaaEnabled = true;
+      pipeline.samples = 4;
+      pipeline.bloomEnabled = true;
+      pipeline.bloomThreshold = 0.72;
+      pipeline.bloomWeight = 0.35;
+      pipeline.imageProcessingEnabled = true;
+      pipeline.imageProcessing.toneMappingEnabled = true;
+      pipeline.imageProcessing.contrast = 1.12;
+      pipeline.imageProcessing.exposure = 1.08;
+    } catch {}
+
+    // Sky Dome + Glowing Sun + Distant Scenic Mountain Ring
+    const skyDomeMat = new StandardMaterial('skyDomeMat', scene);
+    skyDomeMat.diffuseTexture = createSkyDomeTexture(scene);
+    skyDomeMat.emissiveColor = new Color3(0.95, 0.95, 0.95);
+    skyDomeMat.disableLighting = true;
+    skyDomeMat.backFaceCulling = false;
+    const skyDome = MeshBuilder.CreateSphere('skyDome', { diameter: 320, segments: 24 }, scene);
+    skyDome.material = skyDomeMat;
+    skyDome.isPickable = false;
+
+    const sunDisc = MeshBuilder.CreateSphere('sunDisc', { diameter: 14 }, scene);
+    sunDisc.position.set(60, 75, -90);
+    const sunMat = new PBRMaterial('sunMat', scene);
+    sunMat.albedoColor = Color3.FromHexString('#fef08a');
+    sunMat.emissiveColor = Color3.FromHexString('#fde047');
+    sunDisc.material = sunMat;
+
+    // Distant low-poly mountain ring so the horizon looks deep and scenic
+    const mtnMat = new PBRMaterial('mtnMat', scene);
+    mtnMat.albedoColor = Color3.FromHexString('#334155');
+    mtnMat.roughness = 0.92;
+    mtnMat.metallic = 0.05;
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      const dist = 112 + (i % 3) * 12;
+      const h = 18 + (i % 4) * 9;
+      const mtn = MeshBuilder.CreateCylinder(`mtn-${i}`, { diameterTop: 0, diameterBottom: 28 + (i % 3) * 8, height: h, tessellation: 6 }, scene);
+      mtn.position.set(Math.cos(a) * dist, h * 0.45, Math.sin(a) * dist);
+      mtn.material = mtnMat;
+      mtn.isPickable = false;
+    }
 
     // Lighting + Soft Shadows
     const hemi = new HemisphericLight('hemi', new Vector3(0, 1, 0), scene);
@@ -383,7 +458,7 @@ export default function ChaosWorldMode({ username = '', color = '#38bdf8', onBac
       setTimeout(() => setErrorMsg(''), 4000);
     });
 
-    // Inputs (WASD + Space + Mouse/Touch Look)
+    // Inputs (WASD + Space + Pointer Drag Camera Look + Blur Reset)
     const onKeyDown = (e) => {
       if (isTypingRef.current) return;
       keysRef.current[e.code] = true;
@@ -392,57 +467,49 @@ export default function ChaosWorldMode({ username = '', color = '#38bdf8', onBac
     const onKeyUp = (e) => {
       keysRef.current[e.code] = false;
     };
+    const clearAllInputs = () => {
+      keysRef.current = {};
+      joyRef.current = { dx: 0, dy: 0 };
+      lookRef.current.dragging = false;
+    };
 
-    const onMouseDown = (e) => {
-      if (e.target !== canvas) return;
+    const onPointerDown = (e) => {
       lookRef.current.dragging = true;
       lookRef.current.lastX = e.clientX;
       lookRef.current.lastY = e.clientY;
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch {}
     };
-    const onMouseMove = (e) => {
+    const onPointerMove = (e) => {
       if (document.pointerLockElement === canvas) {
-        lookRef.current.yaw -= e.movementX * 0.0028;
-        lookRef.current.pitch = Math.max(-1.1, Math.min(0.65, lookRef.current.pitch - e.movementY * 0.0028));
+        lookRef.current.yaw -= e.movementX * 0.0035;
+        lookRef.current.pitch = Math.max(-1.1, Math.min(0.65, lookRef.current.pitch - e.movementY * 0.0035));
       } else if (lookRef.current.dragging) {
         const dx = e.clientX - lookRef.current.lastX;
         const dy = e.clientY - lookRef.current.lastY;
         lookRef.current.lastX = e.clientX;
         lookRef.current.lastY = e.clientY;
-        lookRef.current.yaw -= dx * 0.005;
-        lookRef.current.pitch = Math.max(-1.1, Math.min(0.65, lookRef.current.pitch - dy * 0.005));
+        const rx = rotatedRef.current ? dy : dx;
+        const ry = rotatedRef.current ? -dx : dy;
+        lookRef.current.yaw -= rx * 0.0065;
+        lookRef.current.pitch = Math.max(-1.1, Math.min(0.65, lookRef.current.pitch - ry * 0.0055));
       }
     };
-    const onMouseUp = () => {
+    const onPointerUp = (e) => {
       lookRef.current.dragging = false;
-    };
-
-    const onTouchStartLook = (e) => {
-      if (e.target !== canvas || e.touches.length !== 1) return;
-      lookRef.current.dragging = true;
-      lookRef.current.lastX = e.touches[0].clientX;
-      lookRef.current.lastY = e.touches[0].clientY;
-    };
-    const onTouchMoveLook = (e) => {
-      if (!lookRef.current.dragging || e.touches.length !== 1) return;
-      const dx = e.touches[0].clientX - lookRef.current.lastX;
-      const dy = e.touches[0].clientY - lookRef.current.lastY;
-      lookRef.current.lastX = e.touches[0].clientX;
-      lookRef.current.lastY = e.touches[0].clientY;
-      lookRef.current.yaw -= dx * 0.006;
-      lookRef.current.pitch = Math.max(-1.1, Math.min(0.65, lookRef.current.pitch - dy * 0.006));
-    };
-    const onTouchEndLook = () => {
-      lookRef.current.dragging = false;
+      try {
+        canvas.releasePointerCapture(e.pointerId);
+      } catch {}
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
-    canvas.addEventListener('mousedown', onMouseDown);
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-    canvas.addEventListener('touchstart', onTouchStartLook, { passive: true });
-    canvas.addEventListener('touchmove', onTouchMoveLook, { passive: true });
-    canvas.addEventListener('touchend', onTouchEndLook);
+    window.addEventListener('blur', clearAllInputs);
+    canvas.addEventListener('pointerdown', onPointerDown);
+    canvas.addEventListener('pointermove', onPointerMove);
+    canvas.addEventListener('pointerup', onPointerUp);
+    canvas.addEventListener('pointercancel', onPointerUp);
 
     const handleResize = () => {
       engine.resize();
@@ -467,10 +534,16 @@ export default function ChaosWorldMode({ username = '', color = '#38bdf8', onBac
         const c = Color3.FromHSV(hue, 0.75, 0.85);
         scene.clearColor = new Color4(c.r, c.g, c.b, 1);
         scene.fogColor.copyFrom(c);
+        skyDomeMat.emissiveColor.copyFrom(c);
       } else {
         const targetSky = Color3.FromHexString(flags.skyColor || '#7dd3fc');
         scene.fogColor = Color3.Lerp(scene.fogColor, targetSky, 0.05);
         scene.clearColor.set(scene.fogColor.r, scene.fogColor.g, scene.fogColor.b, 1);
+        skyDomeMat.emissiveColor.set(
+          Math.max(0.2, scene.fogColor.r),
+          Math.max(0.2, scene.fogColor.g),
+          Math.max(0.25, scene.fogColor.b)
+        );
       }
 
       physWorld.gravity.set(0, flags.gravity ?? -18, 0);
@@ -487,8 +560,11 @@ export default function ChaosWorldMode({ username = '', color = '#38bdf8', onBac
         if (c.position.x > 100) c.position.x = -100;
       });
 
-      // Player Movement
+      // Player Movement (Q/E also turns camera; crisp stop on release!)
       const k = keysRef.current;
+      if (k.KeyQ) lookRef.current.yaw += 0.04;
+      if (k.KeyE) lookRef.current.yaw -= 0.04;
+
       const moveForward = (k.KeyW || k.ArrowUp ? 1 : 0) - (k.KeyS || k.ArrowDown ? 1 : 0) + joyRef.current.dy;
       const moveRight = (k.KeyD || k.ArrowRight ? 1 : 0) - (k.KeyA || k.ArrowLeft ? 1 : 0) + joyRef.current.dx;
       const speed = 11.0;
@@ -498,6 +574,10 @@ export default function ChaosWorldMode({ username = '', color = '#38bdf8', onBac
       if (Math.abs(moveForward) > 0.05 || Math.abs(moveRight) > 0.05) {
         localPlayerBody.velocity.x = (-sinY * moveForward + cosY * moveRight) * speed;
         localPlayerBody.velocity.z = (-cosY * moveForward - sinY * moveRight) * speed;
+      } else if (!flags.iceMode) {
+        // Stop immediately when key/button is released so player never auto-walks!
+        localPlayerBody.velocity.x *= 0.45;
+        localPlayerBody.velocity.z *= 0.45;
       }
 
       const pScale = flags.playerScale || 1.0;
@@ -620,12 +700,11 @@ export default function ChaosWorldMode({ username = '', color = '#38bdf8', onBac
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
-      canvas.removeEventListener('mousedown', onMouseDown);
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-      canvas.removeEventListener('touchstart', onTouchStartLook);
-      canvas.removeEventListener('touchmove', onTouchMoveLook);
-      canvas.removeEventListener('touchend', onTouchEndLook);
+      window.removeEventListener('blur', clearAllInputs);
+      canvas.removeEventListener('pointerdown', onPointerDown);
+      canvas.removeEventListener('pointermove', onPointerMove);
+      canvas.removeEventListener('pointerup', onPointerUp);
+      canvas.removeEventListener('pointercancel', onPointerUp);
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('orientationchange', handleResize);
       socket.emit('chaos:leave');
@@ -655,7 +734,23 @@ export default function ChaosWorldMode({ username = '', color = '#38bdf8', onBac
   const events = worldState?.events || [];
 
   return (
-    <div className="fixed inset-0 w-[100dvw] h-[100dvh] bg-slate-950 text-white overflow-hidden select-none">
+    <div
+      style={
+        rotatedLandscape
+          ? {
+              width: '100dvh',
+              height: '100dvw',
+              position: 'fixed',
+              top: '50%',
+              left: '50%',
+              transform: 'translate(-50%, -50%) rotate(90deg)',
+            }
+          : undefined
+      }
+      className={`${
+        rotatedLandscape ? '' : 'fixed inset-0 w-[100dvw] h-[100dvh]'
+      } bg-slate-950 text-white overflow-hidden select-none`}
+    >
       <canvas
         ref={canvasRef}
         onDoubleClick={() => canvasRef.current?.requestPointerLock?.()}
@@ -697,10 +792,16 @@ export default function ChaosWorldMode({ username = '', color = '#38bdf8', onBac
 
         <div className="pointer-events-auto flex items-center gap-1.5">
           <button
+            onClick={() => setRotatedLandscape((v) => !v)}
+            className="px-2.5 py-1.5 rounded-xl bg-slate-950/85 hover:bg-slate-900 border border-amber-500/40 text-xs font-bold flex items-center gap-1 backdrop-blur"
+          >
+            ↻ {rotatedLandscape ? 'Dik Ekran' : 'Yan Çevir'}
+          </button>
+          <button
             onClick={toggleFullscreenLandscape}
             className="px-2.5 py-1.5 rounded-xl bg-slate-950/85 hover:bg-slate-900 border border-cyan-500/40 text-xs font-bold flex items-center gap-1 backdrop-blur"
           >
-            <Maximize2 className="w-3.5 h-3.5 text-cyan-400" /> {isFullscreen ? 'Çık' : 'Tam Ekran / Yatay'}
+            <Maximize2 className="w-3.5 h-3.5 text-cyan-400" /> {isFullscreen ? 'Çık' : 'Tam Ekran'}
           </button>
           <button
             onClick={handleResetWorld}
@@ -792,6 +893,8 @@ export default function ChaosWorldMode({ username = '', color = '#38bdf8', onBac
                 value={promptText}
                 onFocus={() => {
                   isTypingRef.current = true;
+                  keysRef.current = {};
+                  joyRef.current = { dx: 0, dy: 0 };
                 }}
                 onBlur={() => {
                   isTypingRef.current = false;
@@ -824,45 +927,56 @@ export default function ChaosWorldMode({ username = '', color = '#38bdf8', onBac
         </div>
       )}
 
-      {/* MOBILE TOUCH CONTROLS (Visible on touch/mobile, works in both portrait & landscape) */}
+      {/* MOBILE TOUCH CONTROLS (Pointer events so releasing/sliding NEVER causes auto-walk) */}
       <div className="lg:hidden fixed bottom-3 inset-x-3 flex items-end justify-between z-20 pointer-events-none">
         <div
           className="pointer-events-auto grid grid-cols-3 gap-1 bg-slate-950/65 p-1.5 rounded-2xl border border-slate-800 backdrop-blur"
-          onTouchEnd={() => {
+          onPointerUp={() => {
+            joyRef.current = { dx: 0, dy: 0 };
+          }}
+          onPointerCancel={() => {
             joyRef.current = { dx: 0, dy: 0 };
           }}
         >
           <div />
           <button
             type="button"
-            onTouchStart={() => (joyRef.current.dy = 1)}
-            onTouchEnd={() => (joyRef.current.dy = 0)}
-            className="w-9 h-9 rounded-xl bg-slate-800/90 active:bg-emerald-500 font-black text-xs"
+            onPointerDown={() => (joyRef.current.dy = 1)}
+            onPointerUp={() => (joyRef.current.dy = 0)}
+            onPointerLeave={() => (joyRef.current.dy = 0)}
+            onPointerCancel={() => (joyRef.current.dy = 0)}
+            className="w-9 h-9 rounded-xl bg-slate-800/90 active:bg-emerald-500 font-black text-xs touch-none"
           >
             ▲
           </button>
           <div />
           <button
             type="button"
-            onTouchStart={() => (joyRef.current.dx = -1)}
-            onTouchEnd={() => (joyRef.current.dx = 0)}
-            className="w-9 h-9 rounded-xl bg-slate-800/90 active:bg-emerald-500 font-black text-xs"
+            onPointerDown={() => (joyRef.current.dx = -1)}
+            onPointerUp={() => (joyRef.current.dx = 0)}
+            onPointerLeave={() => (joyRef.current.dx = 0)}
+            onPointerCancel={() => (joyRef.current.dx = 0)}
+            className="w-9 h-9 rounded-xl bg-slate-800/90 active:bg-emerald-500 font-black text-xs touch-none"
           >
             ◀
           </button>
           <button
             type="button"
-            onTouchStart={() => (joyRef.current.dy = -1)}
-            onTouchEnd={() => (joyRef.current.dy = 0)}
-            className="w-9 h-9 rounded-xl bg-slate-800/90 active:bg-emerald-500 font-black text-xs"
+            onPointerDown={() => (joyRef.current.dy = -1)}
+            onPointerUp={() => (joyRef.current.dy = 0)}
+            onPointerLeave={() => (joyRef.current.dy = 0)}
+            onPointerCancel={() => (joyRef.current.dy = 0)}
+            className="w-9 h-9 rounded-xl bg-slate-800/90 active:bg-emerald-500 font-black text-xs touch-none"
           >
             ▼
           </button>
           <button
             type="button"
-            onTouchStart={() => (joyRef.current.dx = 1)}
-            onTouchEnd={() => (joyRef.current.dx = 0)}
-            className="w-9 h-9 rounded-xl bg-slate-800/90 active:bg-emerald-500 font-black text-xs"
+            onPointerDown={() => (joyRef.current.dx = 1)}
+            onPointerUp={() => (joyRef.current.dx = 0)}
+            onPointerLeave={() => (joyRef.current.dx = 0)}
+            onPointerCancel={() => (joyRef.current.dx = 0)}
+            className="w-9 h-9 rounded-xl bg-slate-800/90 active:bg-emerald-500 font-black text-xs touch-none"
           >
             ▶
           </button>
@@ -870,13 +984,10 @@ export default function ChaosWorldMode({ username = '', color = '#38bdf8', onBac
 
         <button
           type="button"
-          onTouchStart={() => {
+          onPointerDown={() => {
             jumpQueuedRef.current = true;
           }}
-          onClick={() => {
-            jumpQueuedRef.current = true;
-          }}
-          className="pointer-events-auto px-4 py-3 rounded-2xl bg-emerald-500/90 active:bg-emerald-400 text-slate-950 font-black text-xs shadow-xl"
+          className="pointer-events-auto px-4 py-3 rounded-2xl bg-emerald-500/90 active:bg-emerald-400 text-slate-950 font-black text-xs shadow-xl touch-none"
         >
           ZIPLA
         </button>
