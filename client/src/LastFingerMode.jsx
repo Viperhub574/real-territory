@@ -9,7 +9,15 @@ const QUADRANTS = [
   { id: 3, bg: 'from-amber-500/30 to-amber-900/40', border: 'border-amber-500/50', text: 'text-amber-300', badge: 'bg-amber-500' },
 ];
 
-export default function LastFingerMode({ username = '', initialBet = '', autoCreate = false, onBack }) {
+export default function LastFingerMode({
+  username = '',
+  initialBet = '',
+  initialRoomName = '',
+  initialMaxPlayers = 4,
+  initialIsPublic = true,
+  autoCreate = false,
+  onBack,
+}) {
   const [myName, setMyName] = useState(username);
   const [bet, setBet] = useState(initialBet);
   const [joinCode, setJoinCode] = useState('');
@@ -43,9 +51,20 @@ export default function LastFingerMode({ username = '', initialBet = '', autoCre
       setError(msg);
     });
 
+    s.on('lf:kicked', (msg) => {
+      setRoom(null);
+      setError(msg || 'Odadan atıldınız.');
+    });
+
     if (autoCreate && username.trim()) {
       s.on('connect', () => {
-        s.emit('lf:create', { name: username.trim(), bet: initialBet.trim() });
+        s.emit('lf:create', {
+          name: username.trim(),
+          roomName: initialRoomName.trim(),
+          maxPlayers: initialMaxPlayers,
+          isPublic: initialIsPublic,
+          bet: initialBet.trim(),
+        });
       });
     }
 
@@ -63,7 +82,18 @@ export default function LastFingerMode({ username = '', initialBet = '', autoCre
   const handleCreate = () => {
     if (!myName.trim()) return setError('Lütfen kendi ismini yaz!');
     setError('');
-    socketRef.current?.emit('lf:create', { name: myName.trim(), bet: bet.trim() });
+    socketRef.current?.emit('lf:create', {
+      name: myName.trim(),
+      roomName: initialRoomName.trim(),
+      maxPlayers: initialMaxPlayers,
+      isPublic: initialIsPublic,
+      bet: bet.trim(),
+    });
+  };
+
+  const handleKick = (targetSocketId) => {
+    if (!room) return;
+    socketRef.current?.emit('lf:kick', { roomId: room.id, targetSocketId });
   };
 
   const handleJoin = () => {
@@ -273,7 +303,7 @@ export default function LastFingerMode({ username = '', initialBet = '', autoCre
           <div className="flex items-center justify-between">
             <div>
               <span className="text-xs font-bold text-emerald-400 uppercase tracking-wider">
-                Oda Kuruldu!
+                {room.roomName || 'Oda Kuruldu!'}
               </span>
               <div className="flex items-center gap-2 mt-1">
                 <span className="text-3xl font-mono font-black tracking-widest text-white">
@@ -310,7 +340,7 @@ export default function LastFingerMode({ username = '', initialBet = '', autoCre
 
           <div className="space-y-2">
             <div className="text-xs font-bold uppercase tracking-wider text-slate-400">
-              Odadaki Oyuncular ({room.players.length}/4)
+              {room.players.length} / {room.maxPlayers || 4} Bekleniyor
             </div>
             <div className="space-y-2">
               {room.players.map((p, idx) => (
@@ -319,14 +349,24 @@ export default function LastFingerMode({ username = '', initialBet = '', autoCre
                   className="flex items-center justify-between px-4 py-3 rounded-xl bg-slate-950 border border-slate-800"
                 >
                   <div className="flex items-center gap-2.5">
-                    <span className={`w-3 h-3 rounded-full ${QUADRANTS[idx].badge}`} />
+                    <span className={`w-3 h-3 rounded-full ${QUADRANTS[idx]?.badge || 'bg-slate-500'}`} />
                     <span className="font-bold text-sm">{p.name}</span>
                   </div>
-                  {p.socketId === room.hostSocketId && (
-                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300">
-                      Kurucu
-                    </span>
-                  )}
+                  <div className="flex items-center gap-2">
+                    {p.socketId === room.hostSocketId ? (
+                      <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300">
+                        Kurucu
+                      </span>
+                    ) : isHost ? (
+                      <button
+                        type="button"
+                        onClick={() => handleKick(p.socketId)}
+                        className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-300 transition"
+                      >
+                        Odadan At
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
               ))}
             </div>
@@ -336,15 +376,18 @@ export default function LastFingerMode({ username = '', initialBet = '', autoCre
             <button
               type="button"
               onClick={handleStart}
-              disabled={room.players.length < 2}
-              className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 disabled:opacity-40 hover:brightness-110 text-slate-950 font-black text-base flex items-center justify-center gap-2 transition"
+              className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:brightness-110 text-slate-950 font-black text-base flex items-center justify-center gap-2 transition"
             >
               <Play className="w-5 h-5 fill-slate-950" /> Başlat
             </button>
           ) : (
-            <div className="text-center text-xs font-semibold text-slate-400 py-2">
-              Kurucunun başlatması bekleniyor...
-            </div>
+            <button
+              type="button"
+              disabled
+              className="w-full py-3.5 rounded-2xl bg-slate-800 text-slate-500 font-black text-base flex items-center justify-center gap-2 cursor-not-allowed"
+            >
+              <Play className="w-5 h-5 fill-slate-500" /> Başlat (Sadece Kurucu)
+            </button>
           )}
         </div>
       </div>

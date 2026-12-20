@@ -439,10 +439,14 @@ io.on('connection', (socket) => {
   let currentUserId = null;
   let currentRoomId = null;
 
-  socket.on('lf:create', ({ name, bet }) => {
+  socket.on('lf:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
     const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(4, Math.max(2, Number(maxPlayers) || 4));
     const room = {
       id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
       hostSocketId: socket.id,
       bet: (bet || '').trim(),
       status: 'lobby',
@@ -470,7 +474,7 @@ io.on('connection', (socket) => {
     const room = lfRooms.get(id);
     if (!room) return socket.emit('lf:error', 'Oda bulunamadı!');
     if (room.status !== 'lobby') return socket.emit('lf:error', 'Oyun çoktan başladı!');
-    if (room.players.length >= 4) return socket.emit('lf:error', 'Oda dolu (max 4 kişi)!');
+    if (room.players.length >= (room.maxPlayers || 4)) return socket.emit('lf:error', `Oda dolu (max ${room.maxPlayers || 4} kişi)!`);
     if (room.players.some((p) => p.socketId === socket.id)) {
       socket.join(`lf:${id}`);
       return io.to(`lf:${id}`).emit('lf:state', room);
@@ -488,10 +492,20 @@ io.on('connection', (socket) => {
     io.to(`lf:${id}`).emit('lf:state', room);
   });
 
+  socket.on('lf:kick', ({ roomId, targetSocketId }) => {
+    const room = lfRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (targetSocketId === socket.id) return;
+    room.players = room.players
+      .filter((p) => p.socketId !== targetSocketId)
+      .map((p, idx) => ({ ...p, index: idx }));
+    io.to(targetSocketId).emit('lf:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`lf:${room.id}`).emit('lf:state', room);
+  });
+
   socket.on('lf:start', ({ roomId }) => {
     const room = lfRooms.get(roomId);
     if (!room || room.hostSocketId !== socket.id) return;
-    if (room.players.length < 2) return socket.emit('lf:error', 'Başlamak için en az 2 kişi gerekli!');
     room.status = 'active';
     room.startedAt = Date.now();
     room.winnerIndex = null;
