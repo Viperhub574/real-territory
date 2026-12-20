@@ -153,7 +153,7 @@ export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
     const now = Date.now();
     const mag = Math.sqrt((acc.x || 0) ** 2 + (acc.y || 0) ** 2 + (acc.z || 0) ** 2);
 
-    gravityBaseline = gravityBaseline * 0.9 + mag * 0.1;
+    gravityBaseline = gravityBaseline * 0.94 + mag * 0.06;
     const dyn = mag - gravityBaseline;
 
     dynWindow.push(dyn);
@@ -196,8 +196,8 @@ export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
       recordSuspicious(now);
     }
 
-    const rapidShake = peakTimestamps.length >= 4;
-    const violentBurst = highDynCount >= 4 || gyroAvg > 65;
+    const rapidShake = peakTimestamps.length >= 5;
+    const violentBurst = highDynCount >= 5 || gyroAvg > 75;
 
     if (rapidShake || violentBurst || isImpact || isJumping) {
       isDeliberate = true;
@@ -211,16 +211,16 @@ export function createMotionTracker(onStepCallback, onLiveMotionCallback) {
 
     // Walking step detection: accidental single movement does NOT block walking!
     if (!blockedByCheat && !isImpact && !isJumping) {
-      // Ignore the single exact sample if a sharp gyro spike (> 100) is occurring right at this millisecond
-      if (gyroMag <= 100 && smoothDyn > 0.78 && smoothDyn < 8.5 && !inStride && now - lastStepAt >= 380) {
+      // Ignore the single exact sample if a sharp gyro spike (> 115) is occurring right at this millisecond
+      if (gyroMag <= 115 && smoothDyn > 0.55 && smoothDyn < 10.5 && !inStride && now - lastStepAt >= 290) {
         inStride = true;
         pendingSteps += 1;
         lastStepAt = now;
         if (onStepCallback) onStepCallback();
-      } else if (smoothDyn < -0.25) {
+      } else if (smoothDyn < 0.05) {
         inStride = false;
       }
-    } else if (smoothDyn < -0.25) {
+    } else if (smoothDyn < 0.05) {
       inStride = false;
     }
 
