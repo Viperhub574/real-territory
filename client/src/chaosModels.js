@@ -378,6 +378,67 @@ export function buildChaosModel(entity) {
       break;
     }
 
+    case 'custom': {
+      const core = new THREE.Mesh(
+        new THREE.IcosahedronGeometry(0.75, 0),
+        stdMat(col, 0.25, 0.4, { emissive: col, emissiveIntensity: 0.35 })
+      );
+      core.position.y = entity.walking ? 1.25 : 0.85;
+      core.castShadow = true;
+      group.add(core);
+
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(0.95, 0.08, 8, 24),
+        stdMat(0xffffff, 0.2, 0.8)
+      );
+      ring.position.y = core.position.y;
+      ring.rotation.x = Math.PI / 3;
+      group.add(ring);
+
+      if (entity.walking) {
+        [
+          [-0.35, -0.35],
+          [0.35, -0.35],
+          [-0.35, 0.35],
+          [0.35, 0.35],
+        ].forEach(([lx, lz]) => {
+          const leg = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.7, 0.22), stdMat(col));
+          leg.position.set(lx, 0.35, lz);
+          leg.castShadow = true;
+          group.add(leg);
+          legs.push(leg);
+        });
+      }
+
+      // Floating label with whatever the user typed
+      const canvas = document.createElement('canvas');
+      canvas.width = 512;
+      canvas.height = 128;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+      ctx.beginPath();
+      ctx.roundRect(12, 16, 488, 96, 22);
+      ctx.fill();
+      ctx.strokeStyle = entity.color || '#38bdf8';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 32px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(entity.label || 'Kaos', 256, 66);
+
+      const labelSprite = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true })
+      );
+      labelSprite.position.y = core.position.y + 1.35;
+      labelSprite.scale.set(2.8, 0.7, 1);
+      group.add(labelSprite);
+
+      halfExtents = [0.85, entity.walking ? 1.1 : 0.85, 0.85];
+      break;
+    }
+
     default: {
       // Pizza, burger, cake, box, table, chair, etc. -> stylized 3D prop
       const mesh = new THREE.Mesh(

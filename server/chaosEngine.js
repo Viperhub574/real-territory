@@ -60,13 +60,6 @@ const ENTITY_MAP = [
 export function parseChaosPrompt(rawText) {
   const text = (rawText || '').trim();
   if (!text) return { ok: false, error: 'Boş istek gönderilemez.' };
-  if (text.length > 140) return { ok: false, error: 'İstek en fazla 140 karakter olabilir.' };
-
-  for (const pat of BLOCKED_PATTERNS) {
-    if (pat.test(text)) {
-      return { ok: false, error: 'Güvenlik filtresi: Bu metne izin verilmiyor.' };
-    }
-  }
 
   const low = text.toLocaleLowerCase('tr-TR');
 
@@ -145,7 +138,7 @@ export function parseChaosPrompt(rawText) {
     worldChanges.push({ key: 'skyColor', value: customColor, msg: '🎨 Gökyüzünün rengi değişti!' });
   }
 
-  // Entity matching
+  // Entity matching — if no preset matches, spawn a custom 3D object with their exact text!
   let matchedEntity = null;
   for (const ent of ENTITY_MAP) {
     if (ent.words.some((w) => low.includes(w))) {
@@ -155,10 +148,12 @@ export function parseChaosPrompt(rawText) {
   }
 
   if (!matchedEntity && worldChanges.length === 0) {
-    return {
-      ok: false,
-      error:
-        'Bu istek desteklenmiyor veya anlaşılamadı. Örnek: "Gökyüzünden dev inek düşsün", "Arabalar uçsun", "Bir sürü penguen gelsin", "Her yer su olsun".',
+    const palette = ['#ec4899', '#a855f7', '#38bdf8', '#f59e0b', '#22c55e', '#ef4444'];
+    matchedEntity = {
+      kind: 'custom',
+      label: text.slice(0, 40),
+      color: customColor || palette[Math.floor(Math.random() * palette.length)],
+      mass: 4,
     };
   }
 
