@@ -710,12 +710,6 @@ export default function App() {
             >
               <Play className="w-5 h-5 fill-slate-950" /> Oyuna Başla
             </button>
-            <button
-              onClick={() => setScreen('last-finger')}
-              className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-rose-500 to-amber-500 hover:brightness-110 text-slate-950 font-black text-base flex items-center justify-center gap-2 shadow-lg shadow-rose-500/20 transition"
-            >
-              ✋ En Son Çeken (4&apos;lü Parmak)
-            </button>
             <div className="grid grid-cols-2 gap-3">
               <button
                 onClick={() => handleAuth('create')}
