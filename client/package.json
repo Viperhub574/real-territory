@@ -8,6 +8,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@babylonjs/core": "^9.40.0",
     "cannon-es": "^0.20.0",
     "leaflet": "^1.9.4",
     "lucide-react": "^0.475.0",
