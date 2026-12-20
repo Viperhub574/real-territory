@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import L from 'leaflet';
+import LastFingerMode from './LastFingerMode';
 import {
   MapPin,
   ShieldAlert,
@@ -610,6 +611,11 @@ export default function App() {
   const aliveCount = alivePlayers.length;
   const vsWinner = room?.mode === 'vs' && room?.status === 'active' && activeContenders.length >= 2 && aliveCount === 1 ? alivePlayers[0] : null;
 
+  // ---------------- LAST FINGER MODE ----------------
+  if (screen === 'last-finger') {
+    return <LastFingerMode onBack={() => setScreen('menu')} />;
+  }
+
   // ---------------- MENU SCREEN ----------------
   if (screen === 'menu') {
     return (
@@ -697,6 +703,12 @@ export default function App() {
               className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:brightness-110 text-slate-950 font-black text-lg flex items-center justify-center gap-2 shadow-xl shadow-emerald-500/20 transition"
             >
               <Play className="w-5 h-5 fill-slate-950" /> Oyuna Başla
+            </button>
+            <button
+              onClick={() => setScreen('last-finger')}
+              className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-rose-500 to-amber-500 hover:brightness-110 text-slate-950 font-black text-base flex items-center justify-center gap-2 shadow-lg shadow-rose-500/20 transition"
+            >
+              ✋ En Son Çeken (4&apos;lü Parmak)
             </button>
             <div className="grid grid-cols-2 gap-3">
               <button
