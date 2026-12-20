@@ -4,6 +4,7 @@ import L from 'leaflet';
 import LastFingerMode from './LastFingerMode';
 import NumberAvgMode from './NumberAvgMode';
 import WordChainMode from './WordChainMode';
+import ChaosWorldMode from './ChaosWorldMode';
 import {
   MapPin,
   ShieldAlert,
@@ -663,6 +664,17 @@ export default function App() {
     );
   }
 
+  // ---------------- CHAOS WORLD (EĞLENCE MODU) ----------------
+  if (screen === 'chaos') {
+    return (
+      <ChaosWorldMode
+        username={usernameInput || user?.username || ''}
+        color={selectedColor}
+        onBack={() => setScreen('menu')}
+      />
+    );
+  }
+
   // ---------------- MENU SCREEN ----------------
   if (screen === 'menu') {
     return (
@@ -750,6 +762,12 @@ export default function App() {
               className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:brightness-110 text-slate-950 font-black text-lg flex items-center justify-center gap-2 shadow-xl shadow-emerald-500/20 transition"
             >
               <Play className="w-5 h-5 fill-slate-950" /> Oyuna Başla
+            </button>
+            <button
+              onClick={() => setScreen('chaos')}
+              className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-fuchsia-500 via-purple-500 to-cyan-400 hover:brightness-110 text-slate-950 font-black text-base flex items-center justify-center gap-2 shadow-xl shadow-fuchsia-500/20 transition"
+            >
+              🌀 Eğlence Modu (Random World: Chaos)
             </button>
             <div className="grid grid-cols-2 gap-3">
               <button

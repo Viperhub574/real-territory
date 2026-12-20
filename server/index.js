@@ -7,6 +7,7 @@ import { Server } from 'socket.io';
 import { v4 as uuidv4 } from 'uuid';
 import db from './db.js';
 import { CELL_AREA_M2, detectLoopClosure, haversineMeters, polygonAreaM2, toCell, validateMovement } from './anticheat.js';
+import { attachChaosEngine } from './chaosEngine.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -436,10 +437,12 @@ app.post('/api/notifications/:userId/read', (req, res) => {
 const lfRooms = new Map();
 const naRooms = new Map();
 const wcRooms = new Map();
+const chaosEngine = attachChaosEngine(io);
 
 io.on('connection', (socket) => {
   let currentUserId = null;
   let currentRoomId = null;
+  chaosEngine.registerSocket(socket);
 
   socket.on('lf:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
     const id = Math.random().toString(36).substring(2, 6).toUpperCase();
