@@ -37,3 +37,47 @@ button, a, input, select {
 .rt-tooltip::before {
   display: none !important;
 }
+
+@keyframes beamRise {
+  0% { opacity: 0; transform: translateY(24px) scale(0.75); filter: brightness(2); }
+  50% { opacity: 1; transform: translateY(-6px) scale(1.06); filter: brightness(1.4); }
+  100% { opacity: 1; transform: translateY(0) scale(1); filter: brightness(1); }
+}
+
+@keyframes knifeThrow {
+  0% { opacity: 0; transform: translate(0, 60px) scale(0.4) rotate(-40deg); }
+  25% { opacity: 1; transform: translate(0, -10px) scale(1.4) rotate(180deg); }
+  75% { opacity: 1; transform: translate(0, 0) scale(1.25) rotate(540deg); }
+  100% { opacity: 1; transform: translate(0, 0) scale(1.1) rotate(700deg); }
+}
+
+@keyframes tableShake {
+  0%, 100% { transform: translate(0, 0); }
+  15% { transform: translate(-8px, 6px); }
+  30% { transform: translate(8px, -6px); }
+  45% { transform: translate(-6px, -4px); }
+  60% { transform: translate(6px, 4px); }
+  75% { transform: translate(-3px, 2px); }
+}
+
+@keyframes bloodSplatter {
+  0% { opacity: 0; transform: scale(0.2); }
+  40% { opacity: 1; transform: scale(1.2); }
+  100% { opacity: 0.92; transform: scale(1); }
+}
+
+.animate-beam-rise {
+  animation: beamRise 0.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-knife-throw {
+  animation: knifeThrow 0.65s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-table-shake {
+  animation: tableShake 0.45s ease-in-out;
+}
+
+.animate-blood-splatter {
+  animation: bloodSplatter 0.55s ease-out forwards;
+}
