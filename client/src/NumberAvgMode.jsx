@@ -33,7 +33,7 @@ export default function NumberAvgMode({
   const [room, setRoom] = useState(null);
   const [copied, setCopied] = useState(false);
   const [pickValue, setPickValue] = useState(35);
-  const [knifePhase, setKnifePhase] = useState('idle'); // idle | flying | vanished
+  const [showRevealNames, setShowRevealNames] = useState(false);
 
   const socketRef = useRef(null);
 
@@ -77,18 +77,16 @@ export default function NumberAvgMode({
     };
   }, []);
 
-  // Trigger dramatic knife throw + vanish sequence when round_result or finished arrives with lastEliminated
+  // Delay top summary pill until stage 2 (2.2s) of the slow 3D reveal
   useEffect(() => {
-    if ((room?.status === 'round_result' || room?.status === 'finished') && room?.lastEliminated) {
-      setKnifePhase('flying');
-      const t = setTimeout(() => {
-        setKnifePhase('vanished');
-      }, 950);
+    if (room?.status === 'round_result' || room?.status === 'finished') {
+      setShowRevealNames(false);
+      const t = setTimeout(() => setShowRevealNames(true), 2200);
       return () => clearTimeout(t);
     } else {
-      setKnifePhase('idle');
+      setShowRevealNames(false);
     }
-  }, [room?.status, room?.round, room?.lastEliminated?.socketId]);
+  }, [room?.status, room?.round]);
 
   const handleCreate = () => {
     if (!myName.trim()) return setError('Lütfen kendi ismini yaz!');
@@ -389,7 +387,7 @@ export default function NumberAvgMode({
             </span>
           )}
           <span className="px-2.5 py-1 rounded-full bg-slate-950/70 border border-slate-800 text-[10px] font-semibold text-slate-400">
-            ↔ Masayı döndürmek için kaydır
+            ↔ Etrafına bakmak için kaydır
           </span>
         </div>
         <button
@@ -400,8 +398,8 @@ export default function NumberAvgMode({
         </button>
       </div>
 
-      {/* Reveal Summary Pill (Top Center) */}
-      {isReveal && (
+      {/* Reveal Summary Pill (Top Center, appears at Stage 2) */}
+      {isReveal && showRevealNames && (
         <div className="pointer-events-none fixed top-14 inset-x-0 flex justify-center z-20 px-3">
           <div className="bg-slate-950/85 border border-white/25 rounded-2xl px-4 py-2 backdrop-blur-md flex flex-wrap items-center justify-center gap-3 text-xs font-black shadow-2xl">
             <span className="text-emerald-300">✓ En Yakın: {room.closestName}</span>

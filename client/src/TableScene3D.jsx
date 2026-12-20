@@ -3,6 +3,96 @@ import * as THREE from 'three';
 
 const SEAT_COLORS = [0xf43f5e, 0x06b6d4, 0x10b981, 0xf59e0b, 0xa855f7, 0xec4899, 0x3b82f6, 0x84cc16];
 
+// Web Audio synthesizer: tension drone/riser + sudden BAM impact
+function playTensionSequence() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    // 1. Deep ominous drone (0s -> 4.6s)
+    const droneOsc = ctx.createOscillator();
+    const droneGain = ctx.createGain();
+    droneOsc.type = 'sawtooth';
+    droneOsc.frequency.setValueAtTime(55, now);
+    droneOsc.frequency.exponentialRampToValueAtTime(92, now + 4.4);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(160, now);
+    filter.frequency.exponentialRampToValueAtTime(950, now + 4.4);
+
+    droneGain.gain.setValueAtTime(0.001, now);
+    droneGain.gain.linearRampToValueAtTime(0.22, now + 1.8);
+    droneGain.gain.linearRampToValueAtTime(0.32, now + 4.3);
+    droneGain.gain.exponentialRampToValueAtTime(0.001, now + 4.6);
+
+    droneOsc.connect(filter);
+    filter.connect(droneGain);
+    droneGain.connect(ctx.destination);
+    droneOsc.start(now);
+    droneOsc.stop(now + 4.65);
+
+    // 2. Heartbeat pulses during tension (2.0s -> 4.2s)
+    [2.1, 2.75, 3.3, 3.75, 4.1].forEach((t) => {
+      const hb = ctx.createOscillator();
+      const hbGain = ctx.createGain();
+      hb.type = 'sine';
+      hb.frequency.setValueAtTime(85, now + t);
+      hb.frequency.exponentialRampToValueAtTime(32, now + t + 0.18);
+      hbGain.gain.setValueAtTime(0.35, now + t);
+      hbGain.gain.exponentialRampToValueAtTime(0.001, now + t + 0.22);
+      hb.connect(hbGain);
+      hbGain.connect(ctx.destination);
+      hb.start(now + t);
+      hb.stop(now + t + 0.24);
+    });
+  } catch {
+    // Ignore audio errors if blocked
+  }
+}
+
+function playBamImpact() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    // Sub-bass BAM thud
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(140, now);
+    sub.frequency.exponentialRampToValueAtTime(28, now + 0.45);
+    subGain.gain.setValueAtTime(0.75, now);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+    sub.connect(subGain);
+    subGain.connect(ctx.destination);
+    sub.start(now);
+    sub.stop(now + 0.6);
+
+    // Sharp metallic slash noise burst
+    const bufferSize = ctx.sampleRate * 0.35;
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.08));
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.55, now);
+    nGain.gain.exponentialRampToValueAtTime(0.01, now + 0.35);
+    noise.connect(nGain);
+    nGain.connect(ctx.destination);
+    noise.start(now);
+  } catch {
+    // Ignore audio errors
+  }
+}
+
 function makeTextSprite(text, bgColor = 'rgba(15,23,42,0.85)', textColor = '#ffffff', borderColor = 'rgba(148,163,184,0.45)', fontSize = 34) {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
@@ -28,7 +118,7 @@ function makeTextSprite(text, bgColor = 'rgba(15,23,42,0.85)', textColor = '#fff
   tex.needsUpdate = true;
   const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(2.2, 0.55, 1);
+  sprite.scale.set(1.85, 0.46, 1);
   return sprite;
 }
 
@@ -59,43 +149,49 @@ function makeTabletTexture(line1, line2, glowColor = '#38bdf8') {
   return tex;
 }
 
-function makeCenterHoloSprite(avg, target, closestName, farthestName) {
+function makeCenterHoloSprite(avg, target, closestName, farthestName, showNames) {
   const canvas = document.createElement('canvas');
-  canvas.width = 640;
-  canvas.height = 340;
+  canvas.width = 680;
+  canvas.height = 360;
   const ctx = canvas.getContext('2d');
 
-  ctx.fillStyle = 'rgba(10, 15, 35, 0.88)';
+  ctx.fillStyle = 'rgba(8, 12, 28, 0.9)';
   ctx.beginPath();
-  ctx.roundRect(14, 14, 612, 312, 32);
+  ctx.roundRect(14, 14, 652, 332, 32);
   ctx.fill();
 
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+  ctx.strokeStyle = showNames ? 'rgba(248, 113, 113, 0.9)' : 'rgba(125, 211, 252, 0.9)';
   ctx.lineWidth = 5;
   ctx.stroke();
 
   ctx.fillStyle = '#7dd3fc';
   ctx.font = '900 24px system-ui, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('ORTALAMA IŞIĞI', 320, 58);
+  ctx.fillText('ORTALAMA IŞIĞI', 340, 58);
 
   ctx.fillStyle = '#ffffff';
   ctx.font = '900 48px monospace';
-  ctx.fillText(`ORT: ${avg.toFixed(1)}   |   2/3: ${target.toFixed(1)}`, 320, 125);
+  ctx.fillText(`ORT: ${avg.toFixed(1)}   |   2/3: ${target.toFixed(1)}`, 340, 128);
 
-  ctx.fillStyle = '#34d399';
-  ctx.font = '900 30px system-ui, sans-serif';
-  ctx.fillText(`✓ En Yakın: ${closestName}`, 320, 200);
+  if (showNames) {
+    ctx.fillStyle = '#34d399';
+    ctx.font = '900 32px system-ui, sans-serif';
+    ctx.fillText(`✓ En Yakın: ${closestName}`, 340, 210);
 
-  ctx.fillStyle = '#f87171';
-  ctx.font = '900 30px system-ui, sans-serif';
-  ctx.fillText(`☠ En Uzak: ${farthestName}`, 320, 260);
+    ctx.fillStyle = '#f87171';
+    ctx.font = '900 32px system-ui, sans-serif';
+    ctx.fillText(`☠ En Uzak: ${farthestName}`, 340, 275);
+  } else {
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = 'bold 26px system-ui, sans-serif';
+    ctx.fillText('Hesaplanıyor...', 340, 235);
+  }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.needsUpdate = true;
   const mat = new THREE.SpriteMaterial({ map: tex, transparent: true });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(4.2, 2.25, 1);
+  sprite.scale.set(3.2, 1.7, 1);
   return sprite;
 }
 
@@ -145,16 +241,17 @@ export default function TableScene3D({ room, mySocketId }) {
   const stateRef = useRef({ room, mySocketId });
   stateRef.current = { room, mySocketId };
 
-  // Track orbit drag angle
-  const orbitRef = useRef({ yaw: 0, targetYaw: 0, dragging: false, lastX: 0 });
+  // First-person head look offset (yaw / pitch)
+  const lookRef = useRef({ yaw: 0, pitch: -0.14, targetYaw: 0, targetPitch: -0.14, dragging: false, lastX: 0, lastY: 0 });
 
-  // Track knife animation per round
+  // Multi-stage slow reveal timeline
   const animRef = useRef({
     lastKey: null,
-    knifeStartTime: 0,
+    revealStart: 0,
+    namesShown: false,
+    tensionPlayed: false,
     impactDone: false,
     shakeUntil: 0,
-    vanishedIds: new Set(),
   });
 
   useEffect(() => {
@@ -162,17 +259,15 @@ export default function TableScene3D({ room, mySocketId }) {
     if (!container) return;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x05030a);
-    scene.fog = new THREE.FogExp2(0x05030a, 0.042);
+    scene.background = new THREE.Color(0x040208);
+    scene.fog = new THREE.FogExp2(0x040208, 0.055);
 
     const camera = new THREE.PerspectiveCamera(
-      48,
+      62,
       container.clientWidth / Math.max(1, container.clientHeight),
       0.1,
-      100
+      80
     );
-    camera.position.set(0, 6.2, 9.2);
-    camera.lookAt(0, 1.0, 0);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     renderer.setSize(container.clientWidth, container.clientHeight);
@@ -181,27 +276,28 @@ export default function TableScene3D({ room, mySocketId }) {
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    // Lights
-    const ambient = new THREE.AmbientLight(0x94a3b8, 0.55);
+    // Room Lighting
+    const ambient = new THREE.AmbientLight(0x94a3b8, 0.5);
     scene.add(ambient);
 
-    const overhead = new THREE.SpotLight(0xffffff, 85, 25, Math.PI / 3.2, 0.5, 1.2);
-    overhead.position.set(0, 9.5, 0);
+    const overhead = new THREE.SpotLight(0xffffff, 75, 22, Math.PI / 3.0, 0.55, 1.2);
+    overhead.position.set(0, 8.5, 0);
     overhead.castShadow = true;
     scene.add(overhead);
 
-    const rimRed = new THREE.PointLight(0xdc2626, 14, 18);
-    rimRed.position.set(-6, 4, -5);
+    const rimRed = new THREE.PointLight(0xdc2626, 12, 16);
+    rimRed.position.set(-5, 3.8, -4);
     scene.add(rimRed);
 
-    const rimCyan = new THREE.PointLight(0x06b6d4, 14, 18);
-    rimCyan.position.set(6, 4, 5);
+    const rimCyan = new THREE.PointLight(0x06b6d4, 12, 16);
+    rimCyan.position.set(5, 3.8, 4);
     scene.add(rimCyan);
 
-    // Floor
-    const floorGeo = new THREE.CircleGeometry(16, 48);
-    const floorMat = new THREE.MeshStandardMaterial({ color: 0x0b0a12, roughness: 0.9, metalness: 0.1 });
-    const floor = new THREE.Mesh(floorGeo, floorMat);
+    // Floor & Dark Room Walls
+    const floor = new THREE.Mesh(
+      new THREE.CircleGeometry(15, 48),
+      new THREE.MeshStandardMaterial({ color: 0x090810, roughness: 0.9, metalness: 0.1 })
+    );
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     scene.add(floor);
@@ -209,53 +305,53 @@ export default function TableScene3D({ room, mySocketId }) {
     // Center Table
     const tableGroup = new THREE.Group();
     const tableTop = new THREE.Mesh(
-      new THREE.CylinderGeometry(3.15, 3.15, 0.22, 48),
-      new THREE.MeshStandardMaterial({ color: 0x1b1224, roughness: 0.35, metalness: 0.3 })
+      new THREE.CylinderGeometry(2.75, 2.75, 0.2, 48),
+      new THREE.MeshStandardMaterial({ color: 0x1a1024, roughness: 0.35, metalness: 0.3 })
     );
-    tableTop.position.y = 1.05;
+    tableTop.position.y = 0.98;
     tableTop.castShadow = true;
     tableTop.receiveShadow = true;
     tableGroup.add(tableTop);
 
     const tableRing = new THREE.Mesh(
-      new THREE.TorusGeometry(2.95, 0.045, 12, 64),
-      new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 1.4 })
+      new THREE.TorusGeometry(2.58, 0.04, 12, 64),
+      new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 1.3 })
     );
     tableRing.rotation.x = Math.PI / 2;
-    tableRing.position.y = 1.17;
+    tableRing.position.y = 1.09;
     tableGroup.add(tableRing);
 
     const tableLeg = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.45, 0.75, 1.05, 24),
+      new THREE.CylinderGeometry(0.4, 0.7, 0.98, 24),
       new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.6, metalness: 0.5 })
     );
-    tableLeg.position.y = 0.52;
+    tableLeg.position.y = 0.49;
     tableGroup.add(tableLeg);
     scene.add(tableGroup);
 
-    // Dynamic layers
     const seatsGroup = new THREE.Group();
     scene.add(seatsGroup);
 
+    // Light Beam Rising from Table
     const beamGroup = new THREE.Group();
     scene.add(beamGroup);
 
     const beamColumn = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.95, 1.45, 5.5, 32, 1, true),
+      new THREE.CylinderGeometry(0.75, 1.25, 4.5, 32, 1, true),
       new THREE.MeshBasicMaterial({
         color: 0xe0f2fe,
         transparent: true,
-        opacity: 0.22,
+        opacity: 0.0,
         side: THREE.DoubleSide,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
     );
-    beamColumn.position.y = 3.9;
+    beamColumn.position.y = 3.2;
     beamGroup.add(beamColumn);
 
-    const beamLight = new THREE.PointLight(0x7dd3fc, 25, 12);
-    beamLight.position.set(0, 2.5, 0);
+    const beamLight = new THREE.PointLight(0x7dd3fc, 0, 12);
+    beamLight.position.set(0, 2.2, 0);
     beamGroup.add(beamLight);
     beamGroup.visible = false;
 
@@ -264,13 +360,13 @@ export default function TableScene3D({ room, mySocketId }) {
     knife.visible = false;
     scene.add(knife);
 
-    // Blood particles on impact
     const bloodParticles = [];
     const particleGroup = new THREE.Group();
     scene.add(particleGroup);
 
     let lastRenderedSignature = '';
     const seatObjects = new Map();
+    const myEyePos = new THREE.Vector3(0, 1.88, 3.85);
 
     const rebuildSeats = (curRoom, curMyId) => {
       seatsGroup.clear();
@@ -281,12 +377,16 @@ export default function TableScene3D({ room, mySocketId }) {
       const myIdx = Math.max(0, players.findIndex((p) => p.socketId === curMyId));
 
       players.forEach((p, i) => {
-        // Rotate so current user sits in front (nearest camera at angle 0 -> z+)
         const relIdx = (i - myIdx + count) % count;
         const angle = (relIdx / count) * Math.PI * 2;
-        const radius = 4.35;
+        const radius = 3.85;
         const sx = Math.sin(angle) * radius;
         const sz = Math.cos(angle) * radius;
+
+        const isMe = p.socketId === curMyId;
+        if (isMe) {
+          myEyePos.set(sx, 1.86, sz);
+        }
 
         const seatGroup = new THREE.Group();
         seatGroup.position.set(sx, 0, sz);
@@ -297,27 +397,27 @@ export default function TableScene3D({ room, mySocketId }) {
         // Chair
         const chairGroup = new THREE.Group();
         const seatPad = new THREE.Mesh(
-          new THREE.BoxGeometry(0.95, 0.12, 0.95),
+          new THREE.BoxGeometry(0.9, 0.12, 0.9),
           new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7 })
         );
         seatPad.position.y = 0.65;
         chairGroup.add(seatPad);
 
         const backrest = new THREE.Mesh(
-          new THREE.BoxGeometry(0.95, 1.05, 0.12),
+          new THREE.BoxGeometry(0.9, 1.0, 0.12),
           new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.7 })
         );
-        backrest.position.set(0, 1.2, -0.42);
+        backrest.position.set(0, 1.18, -0.4);
         chairGroup.add(backrest);
 
         [
-          [-0.38, -0.38],
-          [0.38, -0.38],
-          [-0.38, 0.38],
-          [0.38, 0.38],
+          [-0.36, -0.36],
+          [0.36, -0.36],
+          [-0.36, 0.36],
+          [0.36, 0.36],
         ].forEach(([lx, lz]) => {
           const leg = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.045, 0.045, 0.65, 8),
+            new THREE.CylinderGeometry(0.04, 0.04, 0.65, 8),
             new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.6 })
           );
           leg.position.set(lx, 0.325, lz);
@@ -325,7 +425,7 @@ export default function TableScene3D({ room, mySocketId }) {
         });
         seatGroup.add(chairGroup);
 
-        // Blood splatter on empty chair (hidden until eliminated)
+        // Blood splatter (hidden until eliminated)
         const bloodGroup = new THREE.Group();
         const bloodSeat = new THREE.Mesh(
           new THREE.CircleGeometry(0.42, 20),
@@ -345,42 +445,42 @@ export default function TableScene3D({ room, mySocketId }) {
         bloodGroup.visible = false;
         seatGroup.add(bloodGroup);
 
-        // Character Body + Head + Arms + Tablet
+        // Character mesh (hide our own head/torso in 1st-person so it doesn't block our camera!)
         const charGroup = new THREE.Group();
-        const torso = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.28, 0.34, 0.85, 16),
-          new THREE.MeshStandardMaterial({ color: accent, roughness: 0.55 })
-        );
-        torso.position.set(0, 1.15, -0.05);
-        charGroup.add(torso);
-
-        const head = new THREE.Mesh(
-          new THREE.SphereGeometry(0.26, 20, 20),
-          new THREE.MeshStandardMaterial({ color: 0xe2c7b0, roughness: 0.6 })
-        );
-        head.position.set(0, 1.78, -0.02);
-        charGroup.add(head);
-
-        // Glowing eyes facing table
-        [-0.085, 0.085].forEach((ex) => {
-          const eye = new THREE.Mesh(
-            new THREE.SphereGeometry(0.035, 8, 8),
-            new THREE.MeshBasicMaterial({ color: p.isBot ? 0x38bdf8 : 0x0f172a })
+        if (!isMe) {
+          const torso = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.27, 0.33, 0.85, 16),
+            new THREE.MeshStandardMaterial({ color: accent, roughness: 0.55 })
           );
-          eye.position.set(ex, 1.81, 0.21);
-          charGroup.add(eye);
-        });
+          torso.position.set(0, 1.15, -0.05);
+          charGroup.add(torso);
 
-        // Arms reaching to tablet
-        [-0.3, 0.3].forEach((ax) => {
-          const arm = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.07, 0.06, 0.65, 10),
-            new THREE.MeshStandardMaterial({ color: accent, roughness: 0.6 })
+          const head = new THREE.Mesh(
+            new THREE.SphereGeometry(0.25, 20, 20),
+            new THREE.MeshStandardMaterial({ color: 0xe2c7b0, roughness: 0.6 })
           );
-          arm.rotation.x = Math.PI / 2.6;
-          arm.position.set(ax, 1.25, 0.32);
-          charGroup.add(arm);
-        });
+          head.position.set(0, 1.78, -0.02);
+          charGroup.add(head);
+
+          [-0.08, 0.08].forEach((ex) => {
+            const eye = new THREE.Mesh(
+              new THREE.SphereGeometry(0.035, 8, 8),
+              new THREE.MeshBasicMaterial({ color: p.isBot ? 0x38bdf8 : 0x0f172a })
+            );
+            eye.position.set(ex, 1.81, 0.21);
+            charGroup.add(eye);
+          });
+
+          [-0.28, 0.28].forEach((ax) => {
+            const arm = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.065, 0.055, 0.62, 10),
+              new THREE.MeshStandardMaterial({ color: accent, roughness: 0.6 })
+            );
+            arm.rotation.x = Math.PI / 2.6;
+            arm.position.set(ax, 1.24, 0.32);
+            charGroup.add(arm);
+          });
+        }
 
         // Player's 3D Tablet on table edge
         const isReveal = curRoom.status === 'round_result' || curRoom.status === 'finished';
@@ -390,66 +490,69 @@ export default function TableScene3D({ room, mySocketId }) {
 
         const tabletGroup = new THREE.Group();
         const tabletBody = new THREE.Mesh(
-          new THREE.BoxGeometry(0.76, 0.05, 0.5),
+          new THREE.BoxGeometry(0.72, 0.045, 0.46),
           new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.7, roughness: 0.3 })
         );
         tabletGroup.add(tabletBody);
 
         const tabletScreen = new THREE.Mesh(
-          new THREE.PlaneGeometry(0.68, 0.42),
+          new THREE.PlaneGeometry(0.64, 0.38),
           new THREE.MeshBasicMaterial({ map: makeTabletTexture(line1, line2, glow) })
         );
         tabletScreen.rotation.x = -Math.PI / 2;
-        tabletScreen.position.y = 0.028;
+        tabletScreen.position.y = 0.026;
         tabletGroup.add(tabletScreen);
 
-        tabletGroup.position.set(0, 1.22, 1.15);
-        tabletGroup.rotation.x = 0.28;
+        tabletGroup.position.set(0, 1.15, 1.35);
+        tabletGroup.rotation.x = 0.22;
         charGroup.add(tabletGroup);
 
         seatGroup.add(charGroup);
 
-        // Nameplate sprite
-        const isMe = p.socketId === curMyId;
-        const label = `${p.isBot ? '🤖 ' : ''}${p.name}${isMe ? ' (Sen)' : ''}`;
-        const nameSprite = makeTextSprite(
-          label,
-          isMe ? 'rgba(6, 78, 59, 0.9)' : 'rgba(15, 23, 42, 0.85)',
-          '#ffffff',
-          isMe ? '#34d399' : 'rgba(148,163,184,0.45)'
-        );
-        nameSprite.position.set(0, 2.45, 0);
-        seatGroup.add(nameSprite);
+        if (!isMe) {
+          const label = `${p.isBot ? '🤖 ' : ''}${p.name}`;
+          const nameSprite = makeTextSprite(
+            label,
+            'rgba(15, 23, 42, 0.85)',
+            '#ffffff',
+            'rgba(148,163,184,0.45)'
+          );
+          nameSprite.position.set(0, 2.38, 0);
+          seatGroup.add(nameSprite);
+        }
 
         seatsGroup.add(seatGroup);
 
-        // World head position for knife targeting
-        const headWorld = new THREE.Vector3(sx, 1.82, sz);
         seatObjects.set(p.socketId, {
           seatGroup,
           charGroup,
           bloodGroup,
-          nameSprite,
-          headWorld,
+          headWorld: new THREE.Vector3(sx, 1.8, sz),
           player: p,
+          isMe,
         });
       });
     };
 
-    // Touch / Mouse drag to orbit camera around table
+    // Drag to look around from your seat (1st-person head rotation)
     const onPointerDown = (e) => {
-      orbitRef.current.dragging = true;
-      orbitRef.current.lastX = e.clientX ?? e.touches?.[0]?.clientX ?? 0;
+      lookRef.current.dragging = true;
+      lookRef.current.lastX = e.clientX ?? e.touches?.[0]?.clientX ?? 0;
+      lookRef.current.lastY = e.clientY ?? e.touches?.[0]?.clientY ?? 0;
     };
     const onPointerMove = (e) => {
-      if (!orbitRef.current.dragging) return;
+      if (!lookRef.current.dragging) return;
       const x = e.clientX ?? e.touches?.[0]?.clientX ?? 0;
-      const dx = x - orbitRef.current.lastX;
-      orbitRef.current.lastX = x;
-      orbitRef.current.targetYaw -= dx * 0.008;
+      const y = e.clientY ?? e.touches?.[0]?.clientY ?? 0;
+      const dx = x - lookRef.current.lastX;
+      const dy = y - lookRef.current.lastY;
+      lookRef.current.lastX = x;
+      lookRef.current.lastY = y;
+      lookRef.current.targetYaw = Math.max(-1.35, Math.min(1.35, lookRef.current.targetYaw + dx * 0.005));
+      lookRef.current.targetPitch = Math.max(-0.55, Math.min(0.45, lookRef.current.targetPitch + dy * 0.004));
     };
     const onPointerUp = () => {
-      orbitRef.current.dragging = false;
+      lookRef.current.dragging = false;
     };
 
     const dom = renderer.domElement;
@@ -466,7 +569,6 @@ export default function TableScene3D({ room, mySocketId }) {
     window.addEventListener('resize', onResize);
 
     let rafId = 0;
-    const clock = new THREE.Clock();
 
     const animate = () => {
       rafId = requestAnimationFrame(animate);
@@ -483,99 +585,155 @@ export default function TableScene3D({ room, mySocketId }) {
           lastRenderedSignature = sig;
           rebuildSeats(curRoom, curMyId);
 
-          // Update center light beam & hologram
           const isReveal = curRoom.status === 'round_result' || curRoom.status === 'finished';
           if (isReveal && curRoom.average !== null && curRoom.target !== null) {
-            beamGroup.visible = true;
-            if (holoSprite) beamGroup.remove(holoSprite);
-            holoSprite = makeCenterHoloSprite(
-              curRoom.average,
-              curRoom.target,
-              curRoom.closestName || '-',
-              curRoom.farthestName || '-'
-            );
-            holoSprite.position.set(0, 2.55, 0);
-            beamGroup.add(holoSprite);
-          } else {
-            beamGroup.visible = false;
-          }
-
-          // Trigger knife throw if new elimination occurred this round
-          if (isReveal && curRoom.lastEliminated?.socketId) {
-            const key = `${curRoom.round}:${curRoom.lastEliminated.socketId}`;
+            const key = `${curRoom.round}:${curRoom.status}:${curRoom.lastEliminated?.socketId || ''}`;
             if (animRef.current.lastKey !== key) {
               animRef.current.lastKey = key;
-              animRef.current.knifeStartTime = now;
+              animRef.current.revealStart = now;
+              animRef.current.namesShown = false;
+              animRef.current.tensionPlayed = false;
               animRef.current.impactDone = false;
+
+              beamGroup.visible = true;
+              if (holoSprite) beamGroup.remove(holoSprite);
+              holoSprite = makeCenterHoloSprite(
+                curRoom.average,
+                curRoom.target,
+                curRoom.closestName || '-',
+                curRoom.farthestName || '-',
+                false // Phase 1: only average rises slowly first!
+              );
+              holoSprite.position.set(0, 1.15, 0);
+              beamGroup.add(holoSprite);
             }
-          } else if (curRoom.status === 'picking') {
-            animRef.current.impactDone = false;
+          } else {
+            beamGroup.visible = false;
             knife.visible = false;
           }
         }
 
-        // Update eliminated / knife animation
+        // Timed Slow Staged Reveal:
+        // 0.0s -> 2.2s : Light beam fades in, Ortalama slowly rises from table
+        // 2.2s -> 4.3s : En Yakın & En Uzak appear + Tension Music starts + Head turns toward target
+        // 4.3s -> 5.0s : Knife flies across table into farthest player's head
+        // 5.0s+        : BAM! Impact sound + shake + blood burst + player vanishes!
         const isReveal = curRoom.status === 'round_result' || curRoom.status === 'finished';
         const elimId = curRoom.lastEliminated?.socketId;
 
-        seatObjects.forEach((obj, sid) => {
-          const isCurrentTarget = isReveal && sid === elimId;
-          if (obj.player.eliminated && !isCurrentTarget) {
-            obj.charGroup.visible = false;
-            obj.bloodGroup.visible = true;
-          } else if (isCurrentTarget) {
-            const elapsed = (now - animRef.current.knifeStartTime) / 1000;
-            if (elapsed < 0.65) {
-              // Knife flying from center above table into target's head
-              obj.charGroup.visible = true;
-              obj.bloodGroup.visible = false;
-              knife.visible = true;
-              const t = Math.min(1, elapsed / 0.65);
-              const startPos = new THREE.Vector3(0, 3.2, 0);
-              const targetPos = obj.headWorld;
-              knife.position.lerpVectors(startPos, targetPos, t);
-              knife.lookAt(targetPos);
-              knife.rotateZ(elapsed * 22);
-            } else {
-              // Impact! Character vanishes, leaving only blood on chair!
-              knife.visible = false;
+        if (isReveal && beamGroup.visible && holoSprite) {
+          const elapsed = (now - animRef.current.revealStart) / 1000;
+
+          // Stage 1: Slow rise & light intensification (0 -> 2.2s)
+          const riseT = Math.min(1, elapsed / 2.2);
+          const easedRise = 1 - Math.pow(1 - riseT, 3);
+          holoSprite.position.y = 1.15 + easedRise * 1.45;
+          beamColumn.material.opacity = easedRise * 0.25;
+          beamLight.intensity = easedRise * 28;
+
+          // Stage 2: Show En Yakın & En Uzak + start Tension Music at 2.2s
+          if (elapsed >= 2.2 && !animRef.current.namesShown) {
+            animRef.current.namesShown = true;
+            beamGroup.remove(holoSprite);
+            holoSprite = makeCenterHoloSprite(
+              curRoom.average,
+              curRoom.target,
+              curRoom.closestName || '-',
+              curRoom.farthestName || '-',
+              true
+            );
+            holoSprite.position.set(0, 2.6, 0);
+            beamGroup.add(holoSprite);
+
+            if (!animRef.current.tensionPlayed) {
+              animRef.current.tensionPlayed = true;
+              playTensionSequence();
+            }
+          }
+
+          // Gently steer head toward target player during Stage 2-3 if not dragging
+          if (elapsed >= 2.3 && elapsed < 5.4 && !lookRef.current.dragging && elimId) {
+            const targetObj = seatObjects.get(elimId);
+            if (targetObj && !targetObj.isMe) {
+              const dir = new THREE.Vector3().subVectors(targetObj.headWorld, myEyePos);
+              const desiredYaw = Math.atan2(-dir.x, -dir.z);
+              lookRef.current.targetYaw += (desiredYaw - lookRef.current.targetYaw) * 0.04;
+            }
+          }
+
+          // Stage 3 & 4: Knife throw (4.3s -> 5.0s) & BAM Impact (5.0s+)
+          seatObjects.forEach((obj, sid) => {
+            const isTarget = sid === elimId;
+            if (obj.player.eliminated && !isTarget) {
               obj.charGroup.visible = false;
               obj.bloodGroup.visible = true;
+            } else if (isTarget) {
+              if (elapsed < 4.3) {
+                obj.charGroup.visible = true;
+                obj.bloodGroup.visible = false;
+                knife.visible = false;
+              } else if (elapsed < 5.0) {
+                obj.charGroup.visible = true;
+                obj.bloodGroup.visible = false;
+                knife.visible = true;
+                const kt = (elapsed - 4.3) / 0.7;
+                const startPos = new THREE.Vector3(0, 2.9, 0);
+                knife.position.lerpVectors(startPos, obj.headWorld, kt);
+                knife.lookAt(obj.headWorld);
+                knife.rotateZ(elapsed * 24);
+              } else {
+                // BAM!
+                knife.visible = false;
+                obj.charGroup.visible = false;
+                obj.bloodGroup.visible = true;
 
-              if (!animRef.current.impactDone) {
-                animRef.current.impactDone = true;
-                animRef.current.shakeUntil = now + 500;
-                // Spawn 3D blood droplets
-                for (let k = 0; k < 18; k++) {
-                  const drop = new THREE.Mesh(
-                    new THREE.SphereGeometry(0.055, 6, 6),
-                    new THREE.MeshBasicMaterial({ color: 0xdc2626 })
-                  );
-                  drop.position.copy(obj.headWorld);
-                  drop.userData.vel = new THREE.Vector3(
-                    (Math.random() - 0.5) * 0.14,
-                    Math.random() * 0.12 + 0.04,
-                    (Math.random() - 0.5) * 0.14
-                  );
-                  drop.userData.life = 1.0;
-                  particleGroup.add(drop);
-                  bloodParticles.push(drop);
+                if (!animRef.current.impactDone) {
+                  animRef.current.impactDone = true;
+                  animRef.current.shakeUntil = now + 550;
+                  playBamImpact();
+
+                  for (let k = 0; k < 22; k++) {
+                    const drop = new THREE.Mesh(
+                      new THREE.SphereGeometry(0.055, 6, 6),
+                      new THREE.MeshBasicMaterial({ color: 0xdc2626 })
+                    );
+                    drop.position.copy(obj.headWorld);
+                    drop.userData.vel = new THREE.Vector3(
+                      (Math.random() - 0.5) * 0.16,
+                      Math.random() * 0.13 + 0.04,
+                      (Math.random() - 0.5) * 0.16
+                    );
+                    drop.userData.life = 1.0;
+                    particleGroup.add(drop);
+                    bloodParticles.push(drop);
+                  }
                 }
               }
+            } else {
+              obj.charGroup.visible = true;
+              obj.bloodGroup.visible = false;
             }
-          } else {
-            obj.charGroup.visible = true;
-            obj.bloodGroup.visible = false;
-          }
-        });
+          });
+        } else {
+          // Picking phase: ensure previously eliminated stay vanished
+          seatObjects.forEach((obj) => {
+            if (obj.player.eliminated) {
+              obj.charGroup.visible = false;
+              obj.bloodGroup.visible = true;
+            } else {
+              obj.charGroup.visible = true;
+              obj.bloodGroup.visible = false;
+            }
+          });
+        }
       }
 
-      // Animate blood particles
+      // Animate blood droplets
       for (let i = bloodParticles.length - 1; i >= 0; i--) {
         const p = bloodParticles[i];
         p.position.add(p.userData.vel);
         p.userData.vel.y -= 0.008;
-        p.userData.life -= 0.025;
+        p.userData.life -= 0.022;
         p.scale.setScalar(Math.max(0.01, p.userData.life));
         if (p.position.y < 0.02 || p.userData.life <= 0) {
           particleGroup.remove(p);
@@ -583,26 +741,27 @@ export default function TableScene3D({ room, mySocketId }) {
         }
       }
 
-      // Hologram gentle float
-      if (beamGroup.visible && holoSprite) {
-        holoSprite.position.y = 2.65 + Math.sin(clock.getElapsedTime() * 2.4) * 0.1;
-      }
+      // First-Person Camera seated at myEyePos looking across table
+      lookRef.current.yaw += (lookRef.current.targetYaw - lookRef.current.yaw) * 0.1;
+      lookRef.current.pitch += (lookRef.current.targetPitch - lookRef.current.pitch) * 0.1;
 
-      // Smooth orbit + impact camera shake
-      orbitRef.current.yaw += (orbitRef.current.targetYaw - orbitRef.current.yaw) * 0.08;
-      const r = 9.0;
-      let cx = Math.sin(orbitRef.current.yaw) * r;
-      let cz = Math.cos(orbitRef.current.yaw) * r;
-      let cy = 5.9;
+      let camX = myEyePos.x;
+      let camY = myEyePos.y;
+      let camZ = myEyePos.z;
 
       if (now < animRef.current.shakeUntil) {
-        cx += (Math.random() - 0.5) * 0.45;
-        cy += (Math.random() - 0.5) * 0.35;
-        cz += (Math.random() - 0.5) * 0.45;
+        camX += (Math.random() - 0.5) * 0.25;
+        camY += (Math.random() - 0.5) * 0.22;
+        camZ += (Math.random() - 0.5) * 0.25;
       }
 
-      camera.position.set(cx, cy, cz);
-      camera.lookAt(0, 1.35, 0);
+      camera.position.set(camX, camY, camZ);
+      const lookDir = new THREE.Vector3(
+        -Math.sin(lookRef.current.yaw) * Math.cos(lookRef.current.pitch),
+        Math.sin(lookRef.current.pitch),
+        -Math.cos(lookRef.current.yaw) * Math.cos(lookRef.current.pitch)
+      );
+      camera.lookAt(camX + lookDir.x * 5, camY + lookDir.y * 5, camZ + lookDir.z * 5);
 
       renderer.render(scene, camera);
     };
