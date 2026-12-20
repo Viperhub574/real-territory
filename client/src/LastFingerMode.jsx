@@ -9,7 +9,7 @@ const QUADRANTS = [
   { id: 3, bg: 'from-amber-500/30 to-amber-900/40', border: 'border-amber-500/50', text: 'text-amber-300', badge: 'bg-amber-500' },
 ];
 
-export default function LastFingerMode({ username = '', initialBet = '', onBack }) {
+export default function LastFingerMode({ username = '', initialBet = '', autoCreate = false, onBack }) {
   const [myName, setMyName] = useState(username);
   const [bet, setBet] = useState(initialBet);
   const [joinCode, setJoinCode] = useState('');
@@ -42,6 +42,12 @@ export default function LastFingerMode({ username = '', initialBet = '', onBack 
     s.on('lf:error', (msg) => {
       setError(msg);
     });
+
+    if (autoCreate && username.trim()) {
+      s.on('connect', () => {
+        s.emit('lf:create', { name: username.trim(), bet: initialBet.trim() });
+      });
+    }
 
     return () => {
       s.disconnect();

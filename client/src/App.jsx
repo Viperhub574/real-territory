@@ -572,16 +572,21 @@ export default function App() {
 
   async function handleCreateRoom(e) {
     e.preventDefault();
-    const activeUser = user || (await ensureUser());
-    if (!activeUser) return;
-    const res = await fetch(`${SERVER_URL}/api/rooms`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...createForm, hostId: activeUser.id }),
-    });
-    const data = await res.json();
-    if (data.error) return alert(data.error);
-    socketRef.current.emit('room:join', { roomId: data.room.id, userId: activeUser.id, asSpectator: false });
+    try {
+      const activeUser = user || (await ensureUser());
+      if (!activeUser) return;
+      const res = await fetch(`${SERVER_URL}/api/rooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...createForm, hostId: activeUser.id }),
+      });
+      const data = await res.json();
+      if (data.error) return alert(data.error);
+      if (!data.room?.id) return alert('Oda oluşturulamadı.');
+      socketRef.current?.emit('room:join', { roomId: data.room.id, userId: activeUser.id, asSpectator: false });
+    } catch (err) {
+      alert('Sunucuya bağlanılamadı.');
+    }
   }
 
   async function handleJoinRoom(id, asSpectator = false) {
@@ -617,6 +622,7 @@ export default function App() {
       <LastFingerMode
         username={username}
         initialBet={createForm.wagerTitle}
+        autoCreate={true}
         onBack={() => setScreen('menu')}
       />
     );
