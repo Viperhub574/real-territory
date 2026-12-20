@@ -99,7 +99,46 @@ export function buildBabylonPlayer(scene, shadowGen, name, colorHex) {
   label.position.y = 2.6;
   label.parent = root;
 
-  return { root, legs };
+  const accessorySlot = new TransformNode('accSlot', scene);
+  accessorySlot.position.y = 2.15;
+  accessorySlot.parent = root;
+
+  return { root, legs, accessorySlot };
+}
+
+export function attachBabylonAccessory(scene, shadowGen, accessorySlot, accessory) {
+  accessorySlot.getChildMeshes().forEach((m) => m.dispose());
+  if (!accessory) return;
+
+  const s = accessory.scale || 1.2;
+  const col = accessory.color || '#a855f7';
+  const mat = pbr(scene, `accMat-${Math.random()}`, col, 0.25, 0.35);
+
+  if (accessory.kind === 'glasses') {
+    [-0.18, 0.18].forEach((gx) => {
+      const lens = MeshBuilder.CreateBox('accLens', { width: 0.25, height: 0.15, depth: 0.08 }, scene);
+      lens.position.set(gx, -0.22, -0.28);
+      lens.material = pbr(scene, 'glMat', '#020617', 0.9, 0.1);
+      lens.parent = accessorySlot;
+    });
+  } else {
+    const brim = MeshBuilder.CreateCylinder('accBrim', { diameter: 1.15 * s, height: 0.09 * s }, scene);
+    brim.position.y = 0.05 * s;
+    brim.material = mat;
+    shadowGen.addShadowCaster(brim);
+    brim.parent = accessorySlot;
+
+    const top = MeshBuilder.CreateCylinder('accTop', { diameter: 0.72 * s, height: 0.65 * s }, scene);
+    top.position.y = 0.4 * s;
+    top.material = mat;
+    shadowGen.addShadowCaster(top);
+    top.parent = accessorySlot;
+
+    const band = MeshBuilder.CreateCylinder('accBand', { diameter: 0.75 * s, height: 0.14 * s }, scene);
+    band.position.y = 0.16 * s;
+    band.material = pbr(scene, 'bandMat', '#facc15', 0.5, 0.2, '#eab308');
+    band.parent = accessorySlot;
+  }
 }
 
 export function buildBabylonEntity(scene, shadowGen, entity) {
@@ -119,6 +158,85 @@ export function buildBabylonEntity(scene, shadowGen, entity) {
     mesh.parent = root;
     return mesh;
   };
+
+  // Dynamic AI Blueprint Part Assembler
+  if (Array.isArray(entity.parts) && entity.parts.length > 0) {
+    const inner = new TransformNode(`inner-${entity.id}`, scene);
+    inner.parent = root;
+
+    let maxX = 0.6;
+    let maxY = 1.2;
+    let maxZ = 0.6;
+    const wings = [];
+    const arms = [];
+
+    entity.parts.forEach((p, idx) => {
+      const [sx, sy, sz] = p.size || [1, 1, 1];
+      const [px, py, pz] = p.pos || [0, 0.5, 0];
+      const [rx, ry, rz] = p.rot || [0, 0, 0];
+      const mat = pbr(
+        scene,
+        `bp-${entity.id}-${idx}`,
+        p.color || colHex,
+        p.metal ?? 0.15,
+        p.rough ?? 0.4,
+        p.emissive || null
+      );
+
+      let mesh;
+      if (p.shape === 'sphere') {
+        mesh = MeshBuilder.CreateSphere(`p-${idx}`, { diameterX: sx, diameterY: sy, diameterZ: sz, segments: 20 }, scene);
+      } else if (p.shape === 'capsule') {
+        mesh = MeshBuilder.CreateCapsule(`p-${idx}`, { radius: sx * 0.5, height: Math.max(sx, sy) }, scene);
+      } else if (p.shape === 'cylinder') {
+        mesh = MeshBuilder.CreateCylinder(`p-${idx}`, { diameterTop: sx, diameterBottom: sz, height: sy, tessellation: 18 }, scene);
+      } else if (p.shape === 'cone') {
+        mesh = MeshBuilder.CreateCylinder(`p-${idx}`, { diameterTop: 0, diameterBottom: sx, height: sy, tessellation: 16 }, scene);
+      } else if (p.shape === 'torus') {
+        mesh = MeshBuilder.CreateTorus(`p-${idx}`, { diameter: sx, thickness: sy, tessellation: 28 }, scene);
+      } else if (p.shape === 'poly') {
+        mesh = MeshBuilder.CreatePolyhedron(`p-${idx}`, { type: 1, size: sx * 0.55 }, scene);
+      } else {
+        mesh = MeshBuilder.CreateBox(`p-${idx}`, { width: sx, height: sy, depth: sz }, scene);
+      }
+
+      mesh.position.set(px, py, pz);
+      mesh.rotation.set(rx, ry, rz);
+      mesh.material = mat;
+      shadowGen.addShadowCaster(mesh);
+      mesh.receiveShadow = true;
+      mesh.parent = inner;
+
+      if (p.tag === 'leg') legs.push(mesh);
+      if (p.tag === 'wing') wings.push(mesh);
+      if (p.tag === 'arm') arms.push(mesh);
+
+      maxX = Math.max(maxX, Math.abs(px) + sx * 0.5);
+      maxY = Math.max(maxY, py + sy * 0.5);
+      maxZ = Math.max(maxZ, Math.abs(pz) + sz * 0.5);
+    });
+
+    if (entity.upsideDown) {
+      inner.rotation.z = Math.PI;
+      inner.position.y = maxY;
+    }
+
+    if (entity.kind === 'custom' && entity.label) {
+      const lbl = makeLabelPlane(scene, entity.label, colHex, 2.7, 0.65);
+      lbl.position.y = maxY + 0.9;
+      lbl.parent = root;
+    }
+
+    root.scaling.setAll(s);
+    return {
+      root,
+      legs,
+      wings,
+      arms,
+      shape: 'box',
+      halfExtents: [Math.min(2.5, maxX) * s, Math.min(4.0, maxY * 0.5) * s, Math.min(2.5, maxZ) * s],
+    };
+  }
 
   switch (entity.kind) {
     case 'cow': {

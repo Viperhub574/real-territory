@@ -27,15 +27,59 @@ import {
   Zap,
   Maximize2,
 } from 'lucide-react';
-import { buildBabylonEntity, buildBabylonPlayer } from './chaosBabylonModels';
+import { buildBabylonEntity, buildBabylonPlayer, attachBabylonAccessory } from './chaosBabylonModels';
+
+function playChaosSound(type) {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    if (type === 'boom') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(140, now);
+      osc.frequency.exponentialRampToValueAtTime(28, now + 0.5);
+      gain.gain.setValueAtTime(0.45, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+    } else if (type === 'boing') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(180, now);
+      osc.frequency.exponentialRampToValueAtTime(520, now + 0.25);
+      gain.gain.setValueAtTime(0.25, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+    } else if (type === 'music') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(330, now);
+      osc.frequency.setValueAtTime(440, now + 0.12);
+      osc.frequency.setValueAtTime(554, now + 0.24);
+      osc.frequency.setValueAtTime(660, now + 0.36);
+      gain.gain.setValueAtTime(0.22, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+    } else {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(420, now);
+      osc.frequency.exponentialRampToValueAtTime(840, now + 0.25);
+      gain.gain.setValueAtTime(0.2, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+    }
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.6);
+  } catch {}
+}
 
 const QUICK_IDEAS = [
-  'Gökyüzünden dev inek düşsün',
-  'Bir sürü penguen gelsin',
-  'Arabalar uçsun',
-  'Dev bir ev yürümeye başlasın',
-  'Her yer su olsun',
-  'Yer çekimi kapansın',
+  'Bana devasa, pembe bir fil getir',
+  'Şapkalı, gözlüklü, dans eden dev bir kurbağa gelsin',
+  'Bütün ağaçlar yürümeye başlasın',
+  'Herkesin kafasına dev şapkalar gelsin',
+  'Dünyanın ortasına ters duran bir gökdelen koy',
+  'Yere dokunduğumda zıplayayım',
 ];
 
 function createTurfTexture(scene) {
@@ -220,6 +264,17 @@ export default function ChaosWorldMode({ username = '', color = '#38bdf8', onBac
     const entityMap = new Map();
     const remotePlayers = new Map();
     const myPlayer = buildBabylonPlayer(scene, shadowGen, username || 'Sen', color);
+    let lastAccSig = '';
+
+    const syncAccessories = (acc) => {
+      const sig = JSON.stringify(acc || null);
+      if (sig === lastAccSig) return;
+      lastAccSig = sig;
+      attachBabylonAccessory(scene, shadowGen, myPlayer.accessorySlot, acc);
+      remotePlayers.forEach((rp) => {
+        attachBabylonAccessory(scene, shadowGen, rp.accessorySlot, acc);
+      });
+    };
 
     const syncEntities = (entitiesList) => {
       const incomingIds = new Set(entitiesList.map((e) => e.id));
@@ -281,6 +336,9 @@ export default function ChaosWorldMode({ username = '', color = '#38bdf8', onBac
         if (!remotePlayers.has(p.socketId)) {
           const built = buildBabylonPlayer(scene, shadowGen, p.name, p.color);
           built.root.position.set(p.x, p.y, p.z);
+          if (nextState.worldFlags?.playerAccessory) {
+            attachBabylonAccessory(scene, shadowGen, built.accessorySlot, nextState.worldFlags.playerAccessory);
+          }
           remotePlayers.set(p.socketId, {
             ...built,
             targetPos: new Vector3(p.x, p.y, p.z),
@@ -288,12 +346,28 @@ export default function ChaosWorldMode({ username = '', color = '#38bdf8', onBac
           });
         }
       });
+      syncAccessories(nextState.worldFlags?.playerAccessory);
     });
 
     socket.on('chaos:spawn', (newEnts) => {
       if (Array.isArray(newEnts)) {
         syncEntities([...Array.from(entityMap.values()).map((v) => v.spec), ...newEnts]);
       }
+    });
+
+    socket.on('chaos:modify', (modEnts) => {
+      if (Array.isArray(modEnts)) {
+        modEnts.forEach((m) => {
+          const obj = entityMap.get(m.id);
+          if (obj) {
+            obj.spec = m;
+          }
+        });
+      }
+    });
+
+    socket.on('chaos:sound', (soundType) => {
+      playChaosSound(soundType);
     });
 
     socket.on('chaos:playerMoved', ({ socketId, x, y, z, ry }) => {
@@ -428,6 +502,10 @@ export default function ChaosWorldMode({ username = '', color = '#38bdf8', onBac
 
       const pScale = flags.playerScale || 1.0;
       const onGround = localPlayerBody.position.y <= 0.85 * pScale + 0.25 || waterMesh.position.y > 0;
+      if (flags.bouncyFloor && localPlayerBody.position.y <= 0.88 * pScale && localPlayerBody.velocity.y <= 0.5) {
+        localPlayerBody.velocity.y = 14.5;
+        playChaosSound('boing');
+      }
       if (jumpQueuedRef.current) {
         jumpQueuedRef.current = false;
         if (onGround) localPlayerBody.velocity.y = 10.5;
@@ -437,19 +515,36 @@ export default function ChaosWorldMode({ username = '', color = '#38bdf8', onBac
         localPlayerBody.applyForce(new CANNON.Vec3(0, 140, 0), localPlayerBody.position);
       }
 
-      entityMap.forEach(({ legs, body, spec }) => {
+      entityMap.forEach(({ legs, wings = [], arms = [], body, spec }) => {
         if (spec.flying) {
-          const targetY = 6 + Math.sin(tSec * 2 + body.position.x * 0.2) * 2.5;
+          const targetY = 6.5 + Math.sin(tSec * 2 + body.position.x * 0.2) * 2.2;
           body.velocity.y += (targetY - body.position.y) * 0.12;
           body.velocity.x += Math.cos(tSec * 0.8 + body.id) * 0.08;
           body.velocity.z += Math.sin(tSec * 0.8 + body.id) * 0.08;
         }
         if (spec.walking && body.position.y < 3.5) {
           const walkAngle = tSec * 0.6 + body.id;
-          body.velocity.x += Math.cos(walkAngle) * 0.12;
-          body.velocity.z += Math.sin(walkAngle) * 0.12;
+          body.velocity.x += Math.cos(walkAngle) * 0.14;
+          body.velocity.z += Math.sin(walkAngle) * 0.14;
           legs.forEach((leg, li) => {
-            leg.rotation.x = Math.sin(tSec * 7 + li * Math.PI) * 0.45;
+            leg.rotation.x = Math.sin(tSec * 7 + li * Math.PI) * 0.5;
+          });
+        }
+        if (spec.dancing) {
+          if (body.position.y < 1.5 && Math.abs(body.velocity.y) < 1.0) {
+            body.velocity.y = 5.5;
+          }
+          body.angularVelocity.y = 3.2;
+          arms.forEach((arm, ai) => {
+            arm.rotation.z = Math.sin(tSec * 10 + ai * Math.PI) * 0.8;
+          });
+          legs.forEach((leg, li) => {
+            leg.rotation.x = Math.sin(tSec * 10 + li * Math.PI) * 0.45;
+          });
+        }
+        if (wings.length > 0) {
+          wings.forEach((w, wi) => {
+            w.rotation.z = (wi % 2 === 0 ? 1 : -1) * Math.sin(tSec * 9) * 0.45;
           });
         }
         if (spec.bouncy && body.position.y < 1.3 && Math.abs(body.velocity.y) < 1.5) {

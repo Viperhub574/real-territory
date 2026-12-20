@@ -1,4 +1,5 @@
-// Random World: Chaos — Server-side world state, turn manager, random events, and safe prompt parser
+// Random World: Chaos — Server-side world state, turn manager, random events, and AI blueprint execution
+import { interpretChaosPrompt } from './chaosAI.js';
 
 const BLOCKED_PATTERNS = [
   /<script/i,
@@ -190,6 +191,8 @@ export function attachChaosEngine(io) {
       discoSky: false,
       flyingCars: false,
       playerScale: 1.0,
+      bouncyFloor: false,
+      playerAccessory: null,
     },
     turn: {
       order: [], // array of socketIds
@@ -263,30 +266,40 @@ export function attachChaosEngine(io) {
     const baseX = nearPlayer ? nearPlayer.x : 0;
     const baseZ = nearPlayer ? nearPlayer.z : 0;
 
-    for (let i = 0; i < spec.count; i++) {
-      const spread = spec.count > 1 ? 14 : 6;
+    for (let i = 0; i < (spec.count || 1); i++) {
+      const spread = (spec.count || 1) > 1 ? 14 : 6;
       const angle = Math.random() * Math.PI * 2;
-      const dist = 3 + Math.random() * spread;
-      const x = Math.max(-42, Math.min(42, baseX + Math.cos(angle) * dist));
-      const z = Math.max(-42, Math.min(42, baseZ + Math.sin(angle) * dist));
-      const y = spec.fromSky ? 22 + Math.random() * 14 : 3.5 + Math.random() * 3;
+      const dist = spec.atCenter ? 0 : 3 + Math.random() * spread;
+      const x = spec.atCenter ? 0 : Math.max(-42, Math.min(42, baseX + Math.cos(angle) * dist));
+      const z = spec.atCenter ? 0 : Math.max(-42, Math.min(42, baseZ + Math.sin(angle) * dist));
+      const y = spec.riseFromWater
+        ? -2.5
+        : spec.fromSky
+        ? 22 + Math.random() * 14
+        : spec.flying
+        ? 8 + Math.random() * 4
+        : 3.5 + Math.random() * 3;
 
       const ent = {
         id: `ent-${entitySeq++}`,
-        kind: spec.kind,
-        label: spec.label,
-        color: spec.color,
-        scale: spec.scale,
-        mass: spec.mass,
-        flying: spec.flying || (spec.kind === 'car' && world.worldFlags.flyingCars),
-        walking: spec.walking,
-        bouncy: spec.bouncy,
+        kind: spec.kind || 'custom',
+        label: spec.label || 'Kaos',
+        color: spec.color || '#38bdf8',
+        scale: spec.scale || 1,
+        mass: spec.mass || 4,
+        flying: !!spec.flying || (spec.kind === 'car' && world.worldFlags.flyingCars),
+        walking: !!spec.walking,
+        dancing: !!spec.dancing,
+        bouncy: !!spec.bouncy,
+        riseFromWater: !!spec.riseFromWater,
+        upsideDown: !!spec.upsideDown,
+        parts: spec.parts || null,
         x,
         y,
         z,
-        vx: (Math.random() - 0.5) * 2,
-        vy: 0,
-        vz: (Math.random() - 0.5) * 2,
+        vx: (Math.random() - 0.5) * 1.5,
+        vy: spec.riseFromWater ? 6 : 0,
+        vz: (Math.random() - 0.5) * 1.5,
         createdBy,
         createdAt: Date.now(),
       };
@@ -456,30 +469,51 @@ export function attachChaosEngine(io) {
         });
       });
 
-      socket.on('chaos:prompt', ({ text }) => {
+      socket.on('chaos:prompt', async ({ text }) => {
         const player = world.players.get(socket.id);
         if (!player) return;
         if (world.turn.currentPlayerId !== socket.id) {
           return socket.emit('chaos:error', 'Şu an sıra sende değil! Lütfen sıranı bekle.');
         }
 
-        const parsed = parseChaosPrompt(text);
-        if (!parsed.ok) {
-          return socket.emit('chaos:error', parsed.error);
+        const interpreted = await interpretChaosPrompt(text);
+        if (!interpreted.ok) {
+          return socket.emit('chaos:error', interpreted.error || 'Bir şeyler yaz!');
         }
 
-        let spawned = [];
-        if (parsed.entity) {
-          spawned = spawnEntities(parsed.entity, player.name, player);
+        const allSpawned = [];
+        for (const entSpec of interpreted.entities || []) {
+          const spawned = spawnEntities(entSpec, player.name, player);
+          allSpawned.push(...spawned);
         }
 
-        for (const chg of parsed.worldChanges) {
+        for (const chg of interpreted.worldChanges || []) {
           applyWorldChange(chg);
         }
 
+        // Apply global target modifiers (e.g. "Bütün ağaçlar yürümeye başlasın")
+        const modifiedIds = [];
+        for (const mod of interpreted.targetModifiers || []) {
+          world.entities.forEach((ent) => {
+            if (ent.kind === mod.matchKind) {
+              if (mod.walking) ent.walking = true;
+              if (mod.flying) ent.flying = true;
+              if (mod.dancing) ent.dancing = true;
+              if (mod.bouncy) ent.bouncy = true;
+              modifiedIds.push(ent);
+            }
+          });
+        }
+
         pushEvent(`✨ ${player.name}: "${text.trim()}"`, 'player');
-        if (spawned.length > 0) {
-          io.to('chaos:world').emit('chaos:spawn', spawned);
+        if (allSpawned.length > 0) {
+          io.to('chaos:world').emit('chaos:spawn', allSpawned);
+        }
+        if (modifiedIds.length > 0) {
+          io.to('chaos:world').emit('chaos:modify', modifiedIds);
+        }
+        if (interpreted.sound) {
+          io.to('chaos:world').emit('chaos:sound', interpreted.sound);
         }
 
         advanceTurn();
