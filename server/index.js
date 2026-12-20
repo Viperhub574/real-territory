@@ -568,6 +568,9 @@ io.on('connection', (socket) => {
     if (!room) {
       return socket.emit('error:msg', { message: 'Oda bulunamadı' });
     }
+    if (room.status === 'finished' || room.status === 'closed') {
+      return socket.emit('error:msg', { message: 'Bu oyun sona erdi veya oda kapandı.' });
+    }
 
     const existingMember = db
       .prepare('SELECT spectator, eliminated, online FROM room_players WHERE room_id = ? AND user_id = ?')
