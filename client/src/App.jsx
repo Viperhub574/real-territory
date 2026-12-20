@@ -613,7 +613,13 @@ export default function App() {
 
   // ---------------- LAST FINGER MODE ----------------
   if (screen === 'last-finger') {
-    return <LastFingerMode onBack={() => setScreen('menu')} />;
+    return (
+      <LastFingerMode
+        username={username}
+        initialBet={createForm.wagerTitle}
+        onBack={() => setScreen('menu')}
+      />
+    );
   }
 
   // ---------------- MENU SCREEN ----------------

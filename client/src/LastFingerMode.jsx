@@ -9,9 +9,9 @@ const QUADRANTS = [
   { id: 3, bg: 'from-amber-500/30 to-amber-900/40', border: 'border-amber-500/50', text: 'text-amber-300', badge: 'bg-amber-500' },
 ];
 
-export default function LastFingerMode({ onBack }) {
-  const [myName, setMyName] = useState('');
-  const [bet, setBet] = useState('');
+export default function LastFingerMode({ username = '', initialBet = '', onBack }) {
+  const [myName, setMyName] = useState(username);
+  const [bet, setBet] = useState(initialBet);
   const [joinCode, setJoinCode] = useState('');
   const [error, setError] = useState('');
   const [room, setRoom] = useState(null);
@@ -379,6 +379,8 @@ export default function LastFingerMode({ onBack }) {
             onMouseDown={() => handleMouseDown(isMine, player)}
             onMouseUp={() => handleMouseUp(isMine, player)}
             className={`relative flex flex-col items-center justify-center p-4 border transition-all duration-150 ${
+              !isMine ? 'pointer-events-none' : ''
+            } ${
               !player
                 ? 'bg-slate-950 border-slate-900 opacity-30'
                 : player.eliminated
