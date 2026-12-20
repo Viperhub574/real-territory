@@ -620,7 +620,7 @@ export default function App() {
   if (screen === 'last-finger') {
     return (
       <LastFingerMode
-        username={username}
+        username={usernameInput || user?.username || ''}
         initialBet={createForm.wagerTitle}
         autoCreate={true}
         onBack={() => setScreen('menu')}
