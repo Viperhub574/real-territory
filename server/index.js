@@ -435,6 +435,7 @@ app.post('/api/notifications/:userId/read', (req, res) => {
 // Socket.IO Real-time Engine
 const lfRooms = new Map();
 const naRooms = new Map();
+const wcRooms = new Map();
 
 io.on('connection', (socket) => {
   let currentUserId = null;
@@ -561,6 +562,139 @@ io.on('connection', (socket) => {
     io.to(`na:${room.id}`).emit('na:state', room);
   });
 
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
   socket.on('na:start', ({ roomId }) => {
     const room = naRooms.get(roomId);
     if (!room || room.hostSocketId !== socket.id) return;
@@ -570,6 +704,139 @@ io.on('connection', (socket) => {
     room.winnerNames = [];
     room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
     io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
   });
 
   socket.on('na:pick', ({ roomId, number }) => {
@@ -602,6 +869,139 @@ io.on('connection', (socket) => {
     io.to(`na:${room.id}`).emit('na:state', room);
   });
 
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
   socket.on('na:reset', ({ roomId }) => {
     const room = naRooms.get(roomId);
     if (!room || room.hostSocketId !== socket.id) return;
@@ -611,6 +1011,139 @@ io.on('connection', (socket) => {
     room.winnerNames = [];
     room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
     io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
   });
 
   socket.on('lf:start', ({ roomId }) => {
@@ -686,6 +1219,139 @@ io.on('connection', (socket) => {
     io.to(`na:${room.id}`).emit('na:state', room);
   });
 
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
   socket.on('na:start', ({ roomId }) => {
     const room = naRooms.get(roomId);
     if (!room || room.hostSocketId !== socket.id) return;
@@ -695,6 +1361,139 @@ io.on('connection', (socket) => {
     room.winnerNames = [];
     room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
     io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
   });
 
   socket.on('na:pick', ({ roomId, number }) => {
@@ -727,6 +1526,139 @@ io.on('connection', (socket) => {
     io.to(`na:${room.id}`).emit('na:state', room);
   });
 
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
   socket.on('na:reset', ({ roomId }) => {
     const room = naRooms.get(roomId);
     if (!room || room.hostSocketId !== socket.id) return;
@@ -736,6 +1668,139 @@ io.on('connection', (socket) => {
     room.winnerNames = [];
     room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
     io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
   });
 
   socket.on('lf:hold', ({ roomId, holding }) => {
@@ -804,6 +1869,139 @@ io.on('connection', (socket) => {
     io.to(`na:${room.id}`).emit('na:state', room);
   });
 
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
   socket.on('na:start', ({ roomId }) => {
     const room = naRooms.get(roomId);
     if (!room || room.hostSocketId !== socket.id) return;
@@ -813,6 +2011,139 @@ io.on('connection', (socket) => {
     room.winnerNames = [];
     room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
     io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
   });
 
   socket.on('na:pick', ({ roomId, number }) => {
@@ -845,6 +2176,139 @@ io.on('connection', (socket) => {
     io.to(`na:${room.id}`).emit('na:state', room);
   });
 
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
   socket.on('na:reset', ({ roomId }) => {
     const room = naRooms.get(roomId);
     if (!room || room.hostSocketId !== socket.id) return;
@@ -854,6 +2318,139 @@ io.on('connection', (socket) => {
     room.winnerNames = [];
     room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
     io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
   });
 
   socket.on('lf:eliminate', ({ roomId, reason }) => {
@@ -939,6 +2536,139 @@ io.on('connection', (socket) => {
     io.to(`na:${room.id}`).emit('na:state', room);
   });
 
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
   socket.on('na:start', ({ roomId }) => {
     const room = naRooms.get(roomId);
     if (!room || room.hostSocketId !== socket.id) return;
@@ -948,6 +2678,139 @@ io.on('connection', (socket) => {
     room.winnerNames = [];
     room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
     io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
   });
 
   socket.on('na:pick', ({ roomId, number }) => {
@@ -980,6 +2843,139 @@ io.on('connection', (socket) => {
     io.to(`na:${room.id}`).emit('na:state', room);
   });
 
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
   socket.on('na:reset', ({ roomId }) => {
     const room = naRooms.get(roomId);
     if (!room || room.hostSocketId !== socket.id) return;
@@ -989,6 +2985,139 @@ io.on('connection', (socket) => {
     room.winnerNames = [];
     room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
     io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
   });
 
   socket.on('lf:reset', ({ roomId }) => {
@@ -1064,6 +3193,139 @@ io.on('connection', (socket) => {
     io.to(`na:${room.id}`).emit('na:state', room);
   });
 
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
   socket.on('na:start', ({ roomId }) => {
     const room = naRooms.get(roomId);
     if (!room || room.hostSocketId !== socket.id) return;
@@ -1073,6 +3335,139 @@ io.on('connection', (socket) => {
     room.winnerNames = [];
     room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
     io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
   });
 
   socket.on('na:pick', ({ roomId, number }) => {
@@ -1105,6 +3500,139 @@ io.on('connection', (socket) => {
     io.to(`na:${room.id}`).emit('na:state', room);
   });
 
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
   socket.on('na:reset', ({ roomId }) => {
     const room = naRooms.get(roomId);
     if (!room || room.hostSocketId !== socket.id) return;
@@ -1114,6 +3642,139 @@ io.on('connection', (socket) => {
     room.winnerNames = [];
     room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
     io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  // -------- WORD CHAIN (KELİME ZİNCİRİ) MODE --------
+  const advanceWcTurn = (room) => {
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length <= 1) {
+      room.status = 'finished';
+      room.winnerName = alive[0]?.name || null;
+      if (room.timer) clearInterval(room.timer);
+      room.timer = null;
+      return;
+    }
+    let next = (room.currentTurnIndex + 1) % room.players.length;
+    while (room.players[next].eliminated) {
+      next = (next + 1) % room.players.length;
+    }
+    room.currentTurnIndex = next;
+    room.turnDeadline = Date.now() + 10000;
+  };
+
+  socket.on('wc:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      currentTurnIndex: 0,
+      lastWord: '',
+      usedWords: [],
+      turnDeadline: null,
+      winnerName: null,
+      timer: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          eliminated: false,
+        },
+      ],
+    };
+    wcRooms.set(id, room);
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = wcRooms.get(id);
+    if (!room) return socket.emit('wc:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('wc:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('wc:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`wc:${id}`);
+      return io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      eliminated: false,
+    });
+    socket.join(`wc:${id}`);
+    io.to(`wc:${id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:kick', ({ roomId, targetSocketId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('wc:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:start', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'active';
+    room.currentTurnIndex = 0;
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.turnDeadline = Date.now() + 10000;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    if (room.timer) clearInterval(room.timer);
+    room.timer = setInterval(() => {
+      if (room.status !== 'active') return;
+      if (Date.now() > room.turnDeadline) {
+        const cur = room.players[room.currentTurnIndex];
+        if (cur) cur.eliminated = true;
+        advanceWcTurn(room);
+        io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+      }
+    }, 500);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:word', ({ roomId, word }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const cur = room.players[room.currentTurnIndex];
+    if (!cur || cur.socketId !== socket.id || cur.eliminated) return;
+
+    const clean = (word || '').trim().toLocaleLowerCase('tr-TR');
+    if (clean.length < 2) return socket.emit('wc:error', 'En az 2 harfli kelime yaz!');
+    if (room.usedWords.includes(clean)) return socket.emit('wc:error', 'Bu kelime zaten kullanıldı!');
+    if (room.lastWord) {
+      const reqChar = room.lastWord.slice(-1);
+      if (clean[0] !== reqChar) {
+        return socket.emit('wc:error', `"${reqChar.toUpperCase()}" harfiyle başlamalı!`);
+      }
+    }
+
+    room.usedWords.push(clean);
+    room.lastWord = clean;
+    advanceWcTurn(room);
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
+  });
+
+  socket.on('wc:reset', ({ roomId }) => {
+    const room = wcRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.timer) clearInterval(room.timer);
+    room.timer = null;
+    room.status = 'lobby';
+    room.lastWord = '';
+    room.usedWords = [];
+    room.winnerName = null;
+    room.players = room.players.map((p) => ({ ...p, eliminated: false }));
+    io.to(`wc:${room.id}`).emit('wc:state', { ...room, timer: undefined });
   });
 
   socket.on('user:register', ({ userId }) => {

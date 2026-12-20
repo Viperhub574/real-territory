@@ -3,6 +3,7 @@ import { io } from 'socket.io-client';
 import L from 'leaflet';
 import LastFingerMode from './LastFingerMode';
 import NumberAvgMode from './NumberAvgMode';
+import WordChainMode from './WordChainMode';
 import {
   MapPin,
   ShieldAlert,
@@ -647,6 +648,21 @@ export default function App() {
     );
   }
 
+  // ---------------- WORD CHAIN MODE ----------------
+  if (screen === 'word-chain') {
+    return (
+      <WordChainMode
+        username={usernameInput || user?.username || ''}
+        initialBet={createForm.wagerTitle}
+        initialRoomName={createForm.name}
+        initialMaxPlayers={createForm.maxPlayers}
+        initialIsPublic={createForm.isPublic}
+        autoCreate={true}
+        onBack={() => setScreen('menu')}
+      />
+    );
+  }
+
   // ---------------- MENU SCREEN ----------------
   if (screen === 'menu') {
     return (
@@ -785,6 +801,11 @@ export default function App() {
               setScreen('number-avg');
               return;
             }
+            if (createForm.mode === 'word-chain') {
+              e.preventDefault();
+              setScreen('word-chain');
+              return;
+            }
             handleCreateRoom(e);
           }}
           className="w-full max-w-md bg-slate-900/90 backdrop-blur border border-slate-800 rounded-3xl p-6 space-y-4 shadow-2xl"
@@ -799,7 +820,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
               onClick={() => setCreateForm({ ...createForm, mode: 'vs' })}
@@ -833,6 +854,17 @@ export default function App() {
             >
               🔢 Sayı 0-100
             </button>
+            <button
+              type="button"
+              onClick={() => setCreateForm({ ...createForm, mode: 'word-chain' })}
+              className={`py-3 rounded-2xl border font-black text-xs transition ${
+                createForm.mode === 'word-chain'
+                  ? 'bg-purple-500/20 border-purple-400 text-purple-300'
+                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+              }`}
+            >
+              🧠 Kelime Zinciri
+            </button>
           </div>
 
           <input
@@ -865,7 +897,7 @@ export default function App() {
             >
               {(createForm.mode === 'last-finger'
                 ? [4, 3, 2]
-                : createForm.mode === 'number-avg'
+                : createForm.mode === 'number-avg' || createForm.mode === 'word-chain'
                 ? [10, 8, 6, 4, 3, 2]
                 : [5, 4, 3, 2, 1]
               ).map((n) => (
@@ -891,6 +923,8 @@ export default function App() {
               ? 'Son Çeken Odasını Kur'
               : createForm.mode === 'number-avg'
               ? 'Sayı Tahmin Odasını Kur'
+              : createForm.mode === 'word-chain'
+              ? 'Kelime Zinciri Odasını Kur'
               : 'Odayı Kur ve Gir'}
           </button>
         </form>
