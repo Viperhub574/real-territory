@@ -433,9 +433,128 @@ app.post('/api/notifications/:userId/read', (req, res) => {
 });
 
 // Socket.IO Real-time Engine
+const lfRooms = new Map();
+
 io.on('connection', (socket) => {
   let currentUserId = null;
   let currentRoomId = null;
+
+  socket.on('lf:create', ({ name, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const room = {
+      id,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby',
+      startedAt: null,
+      winnerIndex: null,
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          index: 0,
+          holding: false,
+          eliminated: false,
+          reason: '',
+          holdMs: 0,
+        },
+      ],
+    };
+    lfRooms.set(id, room);
+    socket.join(`lf:${id}`);
+    io.to(`lf:${id}`).emit('lf:state', room);
+  });
+
+  socket.on('lf:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = lfRooms.get(id);
+    if (!room) return socket.emit('lf:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('lf:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= 4) return socket.emit('lf:error', 'Oda dolu (max 4 kişi)!');
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`lf:${id}`);
+      return io.to(`lf:${id}`).emit('lf:state', room);
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      index: room.players.length,
+      holding: false,
+      eliminated: false,
+      reason: '',
+      holdMs: 0,
+    });
+    socket.join(`lf:${id}`);
+    io.to(`lf:${id}`).emit('lf:state', room);
+  });
+
+  socket.on('lf:start', ({ roomId }) => {
+    const room = lfRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    if (room.players.length < 2) return socket.emit('lf:error', 'Başlamak için en az 2 kişi gerekli!');
+    room.status = 'active';
+    room.startedAt = Date.now();
+    room.winnerIndex = null;
+    room.players = room.players.map((p) => ({
+      ...p,
+      holding: false,
+      eliminated: false,
+      reason: '',
+      holdMs: 0,
+    }));
+    io.to(`lf:${room.id}`).emit('lf:state', room);
+  });
+
+  socket.on('lf:hold', ({ roomId, holding }) => {
+    const room = lfRooms.get(roomId);
+    if (!room) return;
+    const player = room.players.find((p) => p.socketId === socket.id);
+    if (!player || player.eliminated) return;
+    player.holding = !!holding;
+    io.to(`lf:${room.id}`).emit('lf:state', room);
+  });
+
+  socket.on('lf:eliminate', ({ roomId, reason }) => {
+    const room = lfRooms.get(roomId);
+    if (!room || room.status !== 'active') return;
+    const player = room.players.find((p) => p.socketId === socket.id);
+    if (!player || player.eliminated) return;
+    player.holding = false;
+    player.eliminated = true;
+    player.reason = reason || 'Parmağını çekti!';
+    player.holdMs = room.startedAt ? Date.now() - room.startedAt : 0;
+
+    const alive = room.players.filter((p) => !p.eliminated);
+    if (alive.length === 1) {
+      alive[0].holdMs = room.startedAt ? Date.now() - room.startedAt : 0;
+      room.winnerIndex = alive[0].index;
+      room.status = 'finished';
+    } else if (alive.length === 0) {
+      let best = room.players[0];
+      room.players.forEach((p) => {
+        if (p.holdMs > best.holdMs) best = p;
+      });
+      room.winnerIndex = best.index;
+      room.status = 'finished';
+    }
+    io.to(`lf:${room.id}`).emit('lf:state', room);
+  });
+
+  socket.on('lf:reset', ({ roomId }) => {
+    const room = lfRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'lobby';
+    room.startedAt = null;
+    room.winnerIndex = null;
+    room.players = room.players.map((p) => ({
+      ...p,
+      holding: false,
+      eliminated: false,
+      reason: '',
+      holdMs: 0,
+    }));
+    io.to(`lf:${room.id}`).emit('lf:state', room);
+  });
 
   socket.on('user:register', ({ userId }) => {
     currentUserId = userId;
