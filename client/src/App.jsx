@@ -794,52 +794,58 @@ export default function App() {
             </button>
           </div>
 
+          {createForm.mode === 'vs' && (
+            <>
+              <input
+                required
+                placeholder="Oda Adı (Örn: Kadıköy Meydan)"
+                value={createForm.name}
+                onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })}
+                className="w-full bg-slate-950 border border-slate-700 rounded-2xl px-4 py-3 focus:outline-none focus:border-emerald-400"
+              />
+              <input
+                placeholder="Özel Oda ID (Boş bırakılırsa otomatik)"
+                value={createForm.customId}
+                onChange={(e) => setCreateForm({ ...createForm, customId: e.target.value })}
+                className="w-full bg-slate-950 border border-slate-700 rounded-2xl px-4 py-3 uppercase focus:outline-none focus:border-emerald-400"
+              />
+            </>
+          )}
           <input
-            required
-            placeholder="Oda Adı (Örn: Kadıköy Meydan)"
-            value={createForm.name}
-            onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })}
-            className="w-full bg-slate-950 border border-slate-700 rounded-2xl px-4 py-3 focus:outline-none focus:border-emerald-400"
-          />
-          <input
-            placeholder="Özel Oda ID (Boş bırakılırsa otomatik)"
-            value={createForm.customId}
-            onChange={(e) => setCreateForm({ ...createForm, customId: e.target.value })}
-            className="w-full bg-slate-950 border border-slate-700 rounded-2xl px-4 py-3 uppercase focus:outline-none focus:border-emerald-400"
-          />
-          <input
-            placeholder="İddia Başlığı (Örn: En çok toprağı kazanan 500 TL kazanır)"
+            placeholder="İddia Başlığı (Örn: Kahve ısmarlar / 500 TL)"
             value={createForm.wagerTitle}
             onChange={(e) => setCreateForm({ ...createForm, wagerTitle: e.target.value })}
             className="w-full bg-slate-950 border border-amber-500/40 rounded-2xl px-4 py-3 text-amber-300 focus:outline-none focus:border-amber-400"
           />
 
-          <div className="flex gap-3">
-            <select
-              value={createForm.maxPlayers}
-              onChange={(e) => setCreateForm({ ...createForm, maxPlayers: Number(e.target.value) })}
-              className="w-1/2 bg-slate-950 border border-slate-700 rounded-2xl px-4 py-3 font-semibold"
-            >
-              {[5, 4, 3, 2, 1].map((n) => (
-                <option key={n} value={n}>
-                  {n} Kişilik VS
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={() => setCreateForm({ ...createForm, isPublic: !createForm.isPublic })}
-              className="w-1/2 rounded-2xl border border-slate-700 bg-slate-950 font-bold text-sm"
-            >
-              {createForm.isPublic ? '🌐 Herkese Açık' : '🔒 Özel Oda'}
-            </button>
-          </div>
+          {createForm.mode === 'vs' && (
+            <div className="flex gap-3">
+              <select
+                value={createForm.maxPlayers}
+                onChange={(e) => setCreateForm({ ...createForm, maxPlayers: Number(e.target.value) })}
+                className="w-1/2 bg-slate-950 border border-slate-700 rounded-2xl px-4 py-3 font-semibold"
+              >
+                {[5, 4, 3, 2, 1].map((n) => (
+                  <option key={n} value={n}>
+                    {n} Kişilik VS
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setCreateForm({ ...createForm, isPublic: !createForm.isPublic })}
+                className="w-1/2 rounded-2xl border border-slate-700 bg-slate-950 font-bold text-sm"
+              >
+                {createForm.isPublic ? '🌐 Herkese Açık' : '🔒 Özel Oda'}
+              </button>
+            </div>
+          )}
 
           <button
             type="submit"
             className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-cyan-400 text-slate-950 font-black text-lg shadow-xl shadow-emerald-500/20"
           >
-            Odayı Kur ve Gir
+            {createForm.mode === 'last-finger' ? 'Son Çeken Odasını Kur' : 'Odayı Kur ve Gir'}
           </button>
         </form>
       </div>
