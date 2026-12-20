@@ -749,7 +749,14 @@ export default function App() {
     return (
       <div className="min-h-screen bg-slate-950 p-5 flex flex-col items-center justify-center">
         <form
-          onSubmit={handleCreateRoom}
+          onSubmit={(e) => {
+            if (createForm.mode === 'last-finger') {
+              e.preventDefault();
+              setScreen('last-finger');
+              return;
+            }
+            handleCreateRoom(e);
+          }}
           className="w-full max-w-md bg-slate-900/90 backdrop-blur border border-slate-800 rounded-3xl p-6 space-y-4 shadow-2xl"
         >
           <div className="flex items-center gap-3">
@@ -760,6 +767,31 @@ export default function App() {
               <h2 className="text-xl font-black">Oda Oluştur</h2>
               <p className="text-xs text-slate-400">Savaş modunu ve kuralları belirle</p>
             </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setCreateForm({ ...createForm, mode: 'vs' })}
+              className={`py-3 rounded-2xl border font-black text-sm transition ${
+                createForm.mode === 'vs'
+                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+              }`}
+            >
+              👟 Adım VS
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreateForm({ ...createForm, mode: 'last-finger' })}
+              className={`py-3 rounded-2xl border font-black text-sm transition ${
+                createForm.mode === 'last-finger'
+                  ? 'bg-rose-500/20 border-rose-400 text-rose-300'
+                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+              }`}
+            >
+              ✋ Son Çeken VS
+            </button>
           </div>
 
           <input
