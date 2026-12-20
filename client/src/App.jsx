@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import L from 'leaflet';
 import LastFingerMode from './LastFingerMode';
+import NumberAvgMode from './NumberAvgMode';
 import {
   MapPin,
   ShieldAlert,
@@ -631,6 +632,21 @@ export default function App() {
     );
   }
 
+  // ---------------- NUMBER AVG MODE ----------------
+  if (screen === 'number-avg') {
+    return (
+      <NumberAvgMode
+        username={usernameInput || user?.username || ''}
+        initialBet={createForm.wagerTitle}
+        initialRoomName={createForm.name}
+        initialMaxPlayers={createForm.maxPlayers}
+        initialIsPublic={createForm.isPublic}
+        autoCreate={true}
+        onBack={() => setScreen('menu')}
+      />
+    );
+  }
+
   // ---------------- MENU SCREEN ----------------
   if (screen === 'menu') {
     return (
@@ -764,6 +780,11 @@ export default function App() {
               setScreen('last-finger');
               return;
             }
+            if (createForm.mode === 'number-avg') {
+              e.preventDefault();
+              setScreen('number-avg');
+              return;
+            }
             handleCreateRoom(e);
           }}
           className="w-full max-w-md bg-slate-900/90 backdrop-blur border border-slate-800 rounded-3xl p-6 space-y-4 shadow-2xl"
@@ -778,11 +799,11 @@ export default function App() {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
               onClick={() => setCreateForm({ ...createForm, mode: 'vs' })}
-              className={`py-3 rounded-2xl border font-black text-sm transition ${
+              className={`py-3 rounded-2xl border font-black text-xs transition ${
                 createForm.mode === 'vs'
                   ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
                   : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
@@ -793,13 +814,24 @@ export default function App() {
             <button
               type="button"
               onClick={() => setCreateForm({ ...createForm, mode: 'last-finger' })}
-              className={`py-3 rounded-2xl border font-black text-sm transition ${
+              className={`py-3 rounded-2xl border font-black text-xs transition ${
                 createForm.mode === 'last-finger'
                   ? 'bg-rose-500/20 border-rose-400 text-rose-300'
                   : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
               }`}
             >
-              ✋ Son Çeken VS
+              ✋ Son Çeken
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreateForm({ ...createForm, mode: 'number-avg' })}
+              className={`py-3 rounded-2xl border font-black text-xs transition ${
+                createForm.mode === 'number-avg'
+                  ? 'bg-indigo-500/20 border-indigo-400 text-indigo-300'
+                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+              }`}
+            >
+              🔢 Sayı 0-100
             </button>
           </div>
 
@@ -831,7 +863,12 @@ export default function App() {
               onChange={(e) => setCreateForm({ ...createForm, maxPlayers: Number(e.target.value) })}
               className="w-1/2 bg-slate-950 border border-slate-700 rounded-2xl px-4 py-3 font-semibold"
             >
-              {(createForm.mode === 'last-finger' ? [4, 3, 2] : [5, 4, 3, 2, 1]).map((n) => (
+              {(createForm.mode === 'last-finger'
+                ? [4, 3, 2]
+                : createForm.mode === 'number-avg'
+                ? [10, 8, 6, 4, 3, 2]
+                : [5, 4, 3, 2, 1]
+              ).map((n) => (
                 <option key={n} value={n}>
                   {n} Kişilik
                 </option>
@@ -850,7 +887,11 @@ export default function App() {
             type="submit"
             className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-cyan-400 text-slate-950 font-black text-lg shadow-xl shadow-emerald-500/20"
           >
-            {createForm.mode === 'last-finger' ? 'Son Çeken Odasını Kur' : 'Odayı Kur ve Gir'}
+            {createForm.mode === 'last-finger'
+              ? 'Son Çeken Odasını Kur'
+              : createForm.mode === 'number-avg'
+              ? 'Sayı Tahmin Odasını Kur'
+              : 'Odayı Kur ve Gir'}
           </button>
         </form>
       </div>

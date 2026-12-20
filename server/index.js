@@ -434,6 +434,7 @@ app.post('/api/notifications/:userId/read', (req, res) => {
 
 // Socket.IO Real-time Engine
 const lfRooms = new Map();
+const naRooms = new Map();
 
 io.on('connection', (socket) => {
   let currentUserId = null;
@@ -503,6 +504,115 @@ io.on('connection', (socket) => {
     io.to(`lf:${room.id}`).emit('lf:state', room);
   });
 
+  // -------- NUMBER AVERAGE (0-100 2/3) MODE --------
+  socket.on('na:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby', // lobby | picking | finished
+      average: null,
+      target: null,
+      winnerNames: [],
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          picked: false,
+          number: null,
+        },
+      ],
+    };
+    naRooms.set(id, room);
+    socket.join(`na:${id}`);
+    io.to(`na:${id}`).emit('na:state', room);
+  });
+
+  socket.on('na:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = naRooms.get(id);
+    if (!room) return socket.emit('na:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('na:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('na:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`na:${id}`);
+      return io.to(`na:${id}`).emit('na:state', room);
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      picked: false,
+      number: null,
+    });
+    socket.join(`na:${id}`);
+    io.to(`na:${id}`).emit('na:state', room);
+  });
+
+  socket.on('na:kick', ({ roomId, targetSocketId }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('na:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  socket.on('na:start', ({ roomId }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'picking';
+    room.average = null;
+    room.target = null;
+    room.winnerNames = [];
+    room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
+    io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  socket.on('na:pick', ({ roomId, number }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.status !== 'picking') return;
+    const player = room.players.find((p) => p.socketId === socket.id);
+    if (!player || player.picked) return;
+    const val = Math.min(100, Math.max(0, Number(number)));
+    if (Number.isNaN(val)) return;
+    player.picked = true;
+    player.number = val;
+
+    if (room.players.every((p) => p.picked)) {
+      const sum = room.players.reduce((acc, p) => acc + p.number, 0);
+      const avg = sum / room.players.length;
+      const target = avg * (2 / 3);
+      room.average = avg;
+      room.target = target;
+
+      let minDiff = Infinity;
+      room.players.forEach((p) => {
+        const diff = Math.abs(p.number - target);
+        if (diff < minDiff) minDiff = diff;
+      });
+      room.winnerNames = room.players
+        .filter((p) => Math.abs(p.number - target) <= minDiff + 0.0001)
+        .map((p) => p.name);
+      room.status = 'finished';
+    }
+    io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  socket.on('na:reset', ({ roomId }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'lobby';
+    room.average = null;
+    room.target = null;
+    room.winnerNames = [];
+    room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
+    io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
   socket.on('lf:start', ({ roomId }) => {
     const room = lfRooms.get(roomId);
     if (!room || room.hostSocketId !== socket.id) return;
@@ -519,6 +629,115 @@ io.on('connection', (socket) => {
     io.to(`lf:${room.id}`).emit('lf:state', room);
   });
 
+  // -------- NUMBER AVERAGE (0-100 2/3) MODE --------
+  socket.on('na:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby', // lobby | picking | finished
+      average: null,
+      target: null,
+      winnerNames: [],
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          picked: false,
+          number: null,
+        },
+      ],
+    };
+    naRooms.set(id, room);
+    socket.join(`na:${id}`);
+    io.to(`na:${id}`).emit('na:state', room);
+  });
+
+  socket.on('na:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = naRooms.get(id);
+    if (!room) return socket.emit('na:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('na:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('na:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`na:${id}`);
+      return io.to(`na:${id}`).emit('na:state', room);
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      picked: false,
+      number: null,
+    });
+    socket.join(`na:${id}`);
+    io.to(`na:${id}`).emit('na:state', room);
+  });
+
+  socket.on('na:kick', ({ roomId, targetSocketId }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('na:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  socket.on('na:start', ({ roomId }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'picking';
+    room.average = null;
+    room.target = null;
+    room.winnerNames = [];
+    room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
+    io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  socket.on('na:pick', ({ roomId, number }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.status !== 'picking') return;
+    const player = room.players.find((p) => p.socketId === socket.id);
+    if (!player || player.picked) return;
+    const val = Math.min(100, Math.max(0, Number(number)));
+    if (Number.isNaN(val)) return;
+    player.picked = true;
+    player.number = val;
+
+    if (room.players.every((p) => p.picked)) {
+      const sum = room.players.reduce((acc, p) => acc + p.number, 0);
+      const avg = sum / room.players.length;
+      const target = avg * (2 / 3);
+      room.average = avg;
+      room.target = target;
+
+      let minDiff = Infinity;
+      room.players.forEach((p) => {
+        const diff = Math.abs(p.number - target);
+        if (diff < minDiff) minDiff = diff;
+      });
+      room.winnerNames = room.players
+        .filter((p) => Math.abs(p.number - target) <= minDiff + 0.0001)
+        .map((p) => p.name);
+      room.status = 'finished';
+    }
+    io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  socket.on('na:reset', ({ roomId }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'lobby';
+    room.average = null;
+    room.target = null;
+    room.winnerNames = [];
+    room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
+    io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
   socket.on('lf:hold', ({ roomId, holding }) => {
     const room = lfRooms.get(roomId);
     if (!room) return;
@@ -526,6 +745,115 @@ io.on('connection', (socket) => {
     if (!player || player.eliminated) return;
     player.holding = !!holding;
     io.to(`lf:${room.id}`).emit('lf:state', room);
+  });
+
+  // -------- NUMBER AVERAGE (0-100 2/3) MODE --------
+  socket.on('na:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby', // lobby | picking | finished
+      average: null,
+      target: null,
+      winnerNames: [],
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          picked: false,
+          number: null,
+        },
+      ],
+    };
+    naRooms.set(id, room);
+    socket.join(`na:${id}`);
+    io.to(`na:${id}`).emit('na:state', room);
+  });
+
+  socket.on('na:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = naRooms.get(id);
+    if (!room) return socket.emit('na:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('na:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('na:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`na:${id}`);
+      return io.to(`na:${id}`).emit('na:state', room);
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      picked: false,
+      number: null,
+    });
+    socket.join(`na:${id}`);
+    io.to(`na:${id}`).emit('na:state', room);
+  });
+
+  socket.on('na:kick', ({ roomId, targetSocketId }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('na:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  socket.on('na:start', ({ roomId }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'picking';
+    room.average = null;
+    room.target = null;
+    room.winnerNames = [];
+    room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
+    io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  socket.on('na:pick', ({ roomId, number }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.status !== 'picking') return;
+    const player = room.players.find((p) => p.socketId === socket.id);
+    if (!player || player.picked) return;
+    const val = Math.min(100, Math.max(0, Number(number)));
+    if (Number.isNaN(val)) return;
+    player.picked = true;
+    player.number = val;
+
+    if (room.players.every((p) => p.picked)) {
+      const sum = room.players.reduce((acc, p) => acc + p.number, 0);
+      const avg = sum / room.players.length;
+      const target = avg * (2 / 3);
+      room.average = avg;
+      room.target = target;
+
+      let minDiff = Infinity;
+      room.players.forEach((p) => {
+        const diff = Math.abs(p.number - target);
+        if (diff < minDiff) minDiff = diff;
+      });
+      room.winnerNames = room.players
+        .filter((p) => Math.abs(p.number - target) <= minDiff + 0.0001)
+        .map((p) => p.name);
+      room.status = 'finished';
+    }
+    io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  socket.on('na:reset', ({ roomId }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'lobby';
+    room.average = null;
+    room.target = null;
+    room.winnerNames = [];
+    room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
+    io.to(`na:${room.id}`).emit('na:state', room);
   });
 
   socket.on('lf:eliminate', ({ roomId, reason }) => {
@@ -554,6 +882,115 @@ io.on('connection', (socket) => {
     io.to(`lf:${room.id}`).emit('lf:state', room);
   });
 
+  // -------- NUMBER AVERAGE (0-100 2/3) MODE --------
+  socket.on('na:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby', // lobby | picking | finished
+      average: null,
+      target: null,
+      winnerNames: [],
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          picked: false,
+          number: null,
+        },
+      ],
+    };
+    naRooms.set(id, room);
+    socket.join(`na:${id}`);
+    io.to(`na:${id}`).emit('na:state', room);
+  });
+
+  socket.on('na:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = naRooms.get(id);
+    if (!room) return socket.emit('na:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('na:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('na:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`na:${id}`);
+      return io.to(`na:${id}`).emit('na:state', room);
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      picked: false,
+      number: null,
+    });
+    socket.join(`na:${id}`);
+    io.to(`na:${id}`).emit('na:state', room);
+  });
+
+  socket.on('na:kick', ({ roomId, targetSocketId }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('na:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  socket.on('na:start', ({ roomId }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'picking';
+    room.average = null;
+    room.target = null;
+    room.winnerNames = [];
+    room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
+    io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  socket.on('na:pick', ({ roomId, number }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.status !== 'picking') return;
+    const player = room.players.find((p) => p.socketId === socket.id);
+    if (!player || player.picked) return;
+    const val = Math.min(100, Math.max(0, Number(number)));
+    if (Number.isNaN(val)) return;
+    player.picked = true;
+    player.number = val;
+
+    if (room.players.every((p) => p.picked)) {
+      const sum = room.players.reduce((acc, p) => acc + p.number, 0);
+      const avg = sum / room.players.length;
+      const target = avg * (2 / 3);
+      room.average = avg;
+      room.target = target;
+
+      let minDiff = Infinity;
+      room.players.forEach((p) => {
+        const diff = Math.abs(p.number - target);
+        if (diff < minDiff) minDiff = diff;
+      });
+      room.winnerNames = room.players
+        .filter((p) => Math.abs(p.number - target) <= minDiff + 0.0001)
+        .map((p) => p.name);
+      room.status = 'finished';
+    }
+    io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  socket.on('na:reset', ({ roomId }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'lobby';
+    room.average = null;
+    room.target = null;
+    room.winnerNames = [];
+    room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
+    io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
   socket.on('lf:reset', ({ roomId }) => {
     const room = lfRooms.get(roomId);
     if (!room || room.hostSocketId !== socket.id) return;
@@ -568,6 +1005,115 @@ io.on('connection', (socket) => {
       holdMs: 0,
     }));
     io.to(`lf:${room.id}`).emit('lf:state', room);
+  });
+
+  // -------- NUMBER AVERAGE (0-100 2/3) MODE --------
+  socket.on('na:create', ({ name, roomName, maxPlayers, isPublic, bet }) => {
+    const id = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const maxP = Math.min(10, Math.max(2, Number(maxPlayers) || 4));
+    const room = {
+      id,
+      roomName: (roomName || `${name || 'Oyuncu'} Odası`).trim(),
+      maxPlayers: maxP,
+      isPublic: isPublic !== false,
+      hostSocketId: socket.id,
+      bet: (bet || '').trim(),
+      status: 'lobby', // lobby | picking | finished
+      average: null,
+      target: null,
+      winnerNames: [],
+      players: [
+        {
+          socketId: socket.id,
+          name: (name || 'Oyuncu 1').trim(),
+          picked: false,
+          number: null,
+        },
+      ],
+    };
+    naRooms.set(id, room);
+    socket.join(`na:${id}`);
+    io.to(`na:${id}`).emit('na:state', room);
+  });
+
+  socket.on('na:join', ({ roomId, name }) => {
+    const id = (roomId || '').trim().toUpperCase();
+    const room = naRooms.get(id);
+    if (!room) return socket.emit('na:error', 'Oda bulunamadı!');
+    if (room.status !== 'lobby') return socket.emit('na:error', 'Oyun çoktan başladı!');
+    if (room.players.length >= room.maxPlayers) return socket.emit('na:error', `Oda dolu (max ${room.maxPlayers} kişi)!`);
+    if (room.players.some((p) => p.socketId === socket.id)) {
+      socket.join(`na:${id}`);
+      return io.to(`na:${id}`).emit('na:state', room);
+    }
+    room.players.push({
+      socketId: socket.id,
+      name: (name || `Oyuncu ${room.players.length + 1}`).trim(),
+      picked: false,
+      number: null,
+    });
+    socket.join(`na:${id}`);
+    io.to(`na:${id}`).emit('na:state', room);
+  });
+
+  socket.on('na:kick', ({ roomId, targetSocketId }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id || targetSocketId === socket.id) return;
+    room.players = room.players.filter((p) => p.socketId !== targetSocketId);
+    io.to(targetSocketId).emit('na:kicked', 'Oda kurucusu tarafından odadan atıldınız.');
+    io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  socket.on('na:start', ({ roomId }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'picking';
+    room.average = null;
+    room.target = null;
+    room.winnerNames = [];
+    room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
+    io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  socket.on('na:pick', ({ roomId, number }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.status !== 'picking') return;
+    const player = room.players.find((p) => p.socketId === socket.id);
+    if (!player || player.picked) return;
+    const val = Math.min(100, Math.max(0, Number(number)));
+    if (Number.isNaN(val)) return;
+    player.picked = true;
+    player.number = val;
+
+    if (room.players.every((p) => p.picked)) {
+      const sum = room.players.reduce((acc, p) => acc + p.number, 0);
+      const avg = sum / room.players.length;
+      const target = avg * (2 / 3);
+      room.average = avg;
+      room.target = target;
+
+      let minDiff = Infinity;
+      room.players.forEach((p) => {
+        const diff = Math.abs(p.number - target);
+        if (diff < minDiff) minDiff = diff;
+      });
+      room.winnerNames = room.players
+        .filter((p) => Math.abs(p.number - target) <= minDiff + 0.0001)
+        .map((p) => p.name);
+      room.status = 'finished';
+    }
+    io.to(`na:${room.id}`).emit('na:state', room);
+  });
+
+  socket.on('na:reset', ({ roomId }) => {
+    const room = naRooms.get(roomId);
+    if (!room || room.hostSocketId !== socket.id) return;
+    room.status = 'lobby';
+    room.average = null;
+    room.target = null;
+    room.winnerNames = [];
+    room.players = room.players.map((p) => ({ ...p, picked: false, number: null }));
+    io.to(`na:${room.id}`).emit('na:state', room);
   });
 
   socket.on('user:register', ({ userId }) => {
